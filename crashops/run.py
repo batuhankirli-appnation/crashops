@@ -92,15 +92,25 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
                     selected = []
 
                 for verdict in selected:
-                    _process(
-                        verdict=verdict,
-                        config=config,
-                        project=project,
-                        worktree=worktree,
-                        baseline=baseline,
-                        resolved_agent=resolved_agent,
-                        errors=errors,
-                    )
+                    try:
+                        _process(
+                            verdict=verdict,
+                            config=config,
+                            project=project,
+                            worktree=worktree,
+                            baseline=baseline,
+                            resolved_agent=resolved_agent,
+                            errors=errors,
+                        )
+                    except CrashopsError as error:
+                        errors.append(f"{verdict.issue.id}: {error}")
+                        log(f"    x {error}")
+                        if not worktree.is_clean():
+                            errors.append(
+                                "the worktree could not be returned to a known state, so no "
+                                "further candidate was attempted"
+                            )
+                            break
 
                 summary = pr.RunSummary(
                     project=project,
@@ -230,6 +240,16 @@ def _process(
         worktree.reset_to(safe_point)
         return
 
+    if worktree.head() != safe_point:
+        verdict.outcome = INVESTIGATED
+        verdict.rejected_by_gate = (
+            "the agent moved the branch itself; crashops owns version control, so the change "
+            "was discarded"
+        )
+        errors.append(f"{issue.id}: the agent created or rewrote commits")
+        worktree.reset_to(safe_point)
+        return
+
     stat = worktree.diff_stat(safe_point)
     if stat.files == 0:
         verdict.outcome = INVESTIGATED
@@ -265,7 +285,14 @@ def _process(
         f"Crashlytics-App: {issue.app.app_id}\n"
         f"Crashlytics-Events: {issue.events}\n"
     )
-    verdict.commit = worktree.commit(message)
+    try:
+        verdict.commit = worktree.commit(message)
+    except CrashopsError as error:
+        verdict.outcome = INVESTIGATED
+        verdict.rejected_by_gate = f"the verified fix could not be committed — {error}"
+        errors.append(f"{issue.id}: {error}")
+        worktree.reset_to(safe_point)
+        return
     verdict.outcome = FIXED
     log(f"    ✓ fixed in {verdict.commit[:12]}")
 

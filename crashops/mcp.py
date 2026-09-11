@@ -129,15 +129,26 @@ class StdioClient:
     def close(self) -> None:
         if not self._process:
             return
+        process = self._process
+        self._process = None
         try:
-            if self._process.stdin:
-                self._process.stdin.close()
-            self._process.terminate()
-            self._process.wait(timeout=10)
+            if process.stdin:
+                process.stdin.close()
+            process.terminate()
+            process.wait(timeout=10)
         except Exception:
-            self._process.kill()
+            process.kill()
+            try:
+                process.wait(timeout=10)
+            except Exception:
+                pass
         finally:
-            self._process = None
+            for stream in (process.stdout, process.stderr):
+                if stream:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
 
 
 def text_content(result: dict[str, Any]) -> str:

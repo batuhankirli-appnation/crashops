@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .util import STATE_DIR
+from .util import STATE_DIR, CrashopsError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS triaged (
@@ -34,8 +34,11 @@ def database_path() -> Path:
 
 
 def connect(path: Path | None = None) -> sqlite3.Connection:
-    connection = sqlite3.connect(path or database_path())
-    connection.executescript(SCHEMA)
+    try:
+        connection = sqlite3.connect(path or database_path(), timeout=30)
+        connection.executescript(SCHEMA)
+    except sqlite3.Error as error:
+        raise CrashopsError(f"could not open the crashops state database: {error}") from error
     return connection
 
 

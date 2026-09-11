@@ -33,8 +33,14 @@ class Worktree:
         return not self.git("status", "--porcelain").stdout.strip()
 
     def reset_to(self, commit: str) -> None:
-        self.git("reset", "--hard", commit)
-        self.git("clean", "-fd")
+        reset = self.git("reset", "--hard", commit)
+        if not reset.ok:
+            raise CrashopsError(f"could not roll back to {commit[:12]}: {reset.output}")
+        cleaned = self.git("clean", "-fd")
+        if not cleaned.ok:
+            raise CrashopsError(f"could not clean the worktree after rollback: {cleaned.output}")
+        if self.head() != commit:
+            raise CrashopsError(f"rollback left HEAD at {self.head()[:12]}, expected {commit[:12]}")
 
     def diff_stat(self, since: str) -> DiffStat:
         self.git("add", "-A")

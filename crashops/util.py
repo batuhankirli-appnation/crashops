@@ -176,23 +176,63 @@ def ensure_dirs() -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
+def _alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _claim(lock: Path) -> bool:
+    try:
+        handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        return False
+    with os.fdopen(handle, "w") as stream:
+        stream.write(str(os.getpid()))
+    return True
+
+
 @contextlib.contextmanager
 def project_lock(project_id: str):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     lock = STATE_DIR / f"{slugify(project_id)}.lock"
-    if lock.exists():
-        age = time.time() - lock.stat().st_mtime
-        if age < LOCK_STALE_SECONDS:
+
+    if not _claim(lock):
+        try:
+            age = time.time() - lock.stat().st_mtime
+        except OSError:
+            age = float(LOCK_STALE_SECONDS)
+        try:
+            owner = int(lock.read_text(encoding="utf-8").strip() or 0)
+        except (OSError, ValueError):
+            owner = 0
+        if _alive(owner) or age < LOCK_STALE_SECONDS:
+            held_by = f"pid {owner}" if owner else "an unknown process"
             raise CrashopsError(
-                f"another crashops run holds the lock for '{project_id}' "
-                f"({int(age)}s old). Remove {lock} if that run is dead."
+                f"another crashops run holds the lock for '{project_id}' ({held_by}, "
+                f"{int(age)}s old). Remove {lock} if that run is dead."
             )
         lock.unlink(missing_ok=True)
-    lock.write_text(str(os.getpid()), encoding="utf-8")
+        if not _claim(lock):
+            raise CrashopsError(
+                f"another crashops run claimed the lock for '{project_id}' while this one "
+                "was reclaiming it"
+            )
+
     try:
         yield
     finally:
-        lock.unlink(missing_ok=True)
+        try:
+            if lock.exists() and lock.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                lock.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def truncate(text: str, limit: int) -> str:

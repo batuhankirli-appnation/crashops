@@ -57,6 +57,9 @@ class Issue:
 
     @property
     def latest_version(self) -> str:
+        reported = self.detail.get("lastSeenVersion") if self.detail else None
+        if reported:
+            return str(reported)
         return self.versions[0].label if self.versions else ""
 
     @property
@@ -86,6 +89,13 @@ class CrashlyticsClient:
         self._client = StdioClient(command, cwd=project.repo, timeout=timeout)
 
     def __enter__(self) -> "CrashlyticsClient":
+        try:
+            return self._connect()
+        except BaseException:
+            self._client.close()
+            raise
+
+    def _connect(self) -> "CrashlyticsClient":
         self._client.start()
         names = self._client.list_tool_names()
         missing = [
@@ -166,6 +176,8 @@ def collect_issues(
     page_size: int,
 ) -> list[Issue]:
     issues: list[Issue] = []
+    failures: list[str] = []
+    attempted = 0
     for app in project.apps:
         for error_type in ERROR_TYPES:
             base_filter = {
@@ -173,15 +185,24 @@ def collect_issues(
                 "intervalEndTime": end,
                 "issueErrorTypes": [error_type],
             }
+            attempted += 1
             try:
                 groups = client.report(app, REPORT_TOP_ISSUES, base_filter, page_size)
             except CrashopsError as error:
                 debug(f"{app.platform}/{error_type}: {error}")
+                failures.append(f"{app.platform}/{error_type}: {error}")
                 continue
             for group in groups:
                 issue = _issue_from_group(group, app, error_type)
                 if issue:
                     issues.append(issue)
+
+    if attempted and len(failures) == attempted:
+        raise CrashopsError(
+            "every Crashlytics report failed, so this run cannot tell an empty crash list "
+            "from a broken connection. First failure: " + failures[0]
+        )
+
     issues.sort(key=lambda item: (item.events, item.users), reverse=True)
     return issues
 
@@ -196,9 +217,11 @@ def enrich(client: CrashlyticsClient, issue: Issue, start: str, end: str) -> Non
     device_report = (
         REPORT_TOP_ANDROID_DEVICES if issue.app.platform == "android" else REPORT_TOP_APPLE_DEVICES
     )
-    issue.versions = _distribution(client, issue.app, REPORT_TOP_VERSIONS, scoped)
-    issue.operating_systems = _distribution(client, issue.app, REPORT_TOP_OPERATING_SYSTEMS, scoped)
-    issue.devices = _distribution(client, issue.app, device_report, scoped)
+    issue.versions = _distribution(client, issue.app, REPORT_TOP_VERSIONS, scoped, issue.events)
+    issue.operating_systems = _distribution(
+        client, issue.app, REPORT_TOP_OPERATING_SYSTEMS, scoped, issue.events
+    )
+    issue.devices = _distribution(client, issue.app, device_report, scoped, issue.events)
     try:
         issue.detail = client.issue_detail(issue.app, issue.id)
     except CrashopsError as error:
@@ -210,7 +233,11 @@ def enrich(client: CrashlyticsClient, issue: Issue, start: str, end: str) -> Non
 
 
 def _distribution(
-    client: CrashlyticsClient, app: AppRef, report: str, event_filter: dict[str, Any]
+    client: CrashlyticsClient,
+    app: AppRef,
+    report: str,
+    event_filter: dict[str, Any],
+    total_events: int,
 ) -> list[Distribution]:
     try:
         groups = client.report(app, report, event_filter, page_size=10)
@@ -219,11 +246,14 @@ def _distribution(
         return []
     counted = [(_label(group), _number(group, _COUNT_KEYS)) for group in groups]
     counted = [(label, events) for label, events in counted if label]
-    total = sum(events for _, events in counted)
+    total = total_events if total_events > 0 else sum(events for _, events in counted)
     if not total:
         return [Distribution(label=label, events=events, share=0.0) for label, events in counted]
     return sorted(
-        (Distribution(label=label, events=events, share=events / total) for label, events in counted),
+        (
+            Distribution(label=label, events=events, share=min(events / total, 1.0))
+            for label, events in counted
+        ),
         key=lambda item: item.events,
         reverse=True,
     )

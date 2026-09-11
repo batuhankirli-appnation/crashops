@@ -70,15 +70,14 @@ def render_body(summary: RunSummary, report_path: Path | None = None) -> str:
     lines.append("")
 
     if summary.reported:
-        lines.append("| # | Issue | Type | Events | Users | Decision |")
-        lines.append("|---|-------|------|--------|-------|----------|")
+        lines.append("| # | Issue | Type | Events | Users | Decision | Crashlytics |")
+        lines.append("|---|-------|------|--------|-------|----------|-------------|")
         for index, verdict in enumerate(summary.reported, start=1):
             issue = verdict.issue
-            decision = _decision(verdict)
-            title = _escape(issue.title)
             lines.append(
-                f"| {index} | [{title}]({issue.console_url}) | {issue.error_type} | "
-                f"{issue.events} | {issue.users} | {decision} |"
+                f"| {index} | {_cell(issue.title)} | {issue.error_type} | "
+                f"{issue.events} | {issue.users} | {_cell(_decision(verdict))} | "
+                f"[open]({issue.console_url}) |"
             )
         lines.append("")
 
@@ -99,7 +98,7 @@ def render_body(summary: RunSummary, report_path: Path | None = None) -> str:
         lines.append("")
         for verdict in summary.device_specific:
             issue = verdict.issue
-            lines.append(f"### {_escape(issue.title)}")
+            lines.append(f"### {_inline(issue.title)}")
             lines.append("")
             lines.append(f"- **Crashlytics:** {issue.console_url}")
             lines.append(f"- **Impact:** {issue.events} events, {issue.users} users")
@@ -117,7 +116,7 @@ def render_body(summary: RunSummary, report_path: Path | None = None) -> str:
 
 def _fixed_section(index: int, verdict: Verdict) -> list[str]:
     issue = verdict.issue
-    lines = [f"### {index}. {_escape(issue.title)}", ""]
+    lines = [f"### {index}. {_inline(issue.title)}", ""]
     lines.append(f"- **Crashlytics:** {issue.console_url}")
     lines.append(f"- **Issue id:** `{issue.id}`")
     lines.append(
@@ -140,7 +139,7 @@ def _fixed_section(index: int, verdict: Verdict) -> list[str]:
 
 def _investigated_section(index: int, verdict: Verdict) -> list[str]:
     issue = verdict.issue
-    lines = [f"### {index}. {_escape(issue.title)}", ""]
+    lines = [f"### {index}. {_inline(issue.title)}", ""]
     lines.append(f"- **Crashlytics:** {issue.console_url}")
     lines.append(f"- **Issue id:** `{issue.id}`")
     lines.append(f"- **Impact:** {issue.events} events, {issue.users} impacted users")
@@ -175,8 +174,13 @@ def _decision(verdict: Verdict) -> str:
     return "Investigated"
 
 
-def _escape(value: str) -> str:
-    return value.replace("|", "\\|").replace("\n", " ").strip()
+def _inline(value: str) -> str:
+    flattened = " ".join(value.split()).replace("`", "'")
+    return f"`{flattened}`" if flattened else "`(untitled)`"
+
+
+def _cell(value: str) -> str:
+    return _inline(value).replace("|", "\\|")
 
 
 def existing_url(repo: Path, branch: str) -> str:

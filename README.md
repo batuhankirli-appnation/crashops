@@ -390,6 +390,39 @@ cp integrations/cursor/crashops.mdc <your-repo>/.cursor/rules/
 If `~/.local` is not writable on your machine, `crashops` falls back to
 `~/.crashops/` for state and cache.
 
+## Known limitations
+
+Deliberate trade-offs, not oversights.
+
+**A rejected fix can leave ignored files behind.** Rollback is `git reset
+--hard` plus `git clean -fd`, which does not remove gitignored files. Using
+`-fdx` instead would delete `.dart_tool/`, `Pods/`, `build/` and every other
+build cache between candidates, so each one would re-resolve dependencies from
+scratch — minutes per issue, every morning. Tracked state is fully restored; an
+ignored file an agent leaves behind can still influence the next candidate's
+environment.
+
+**The agent is trusted with the repository.** Crash content is untrusted and
+the prompt says so explicitly, but the agent still runs with file-edit
+permission in a real checkout. The fix gate bounds what reaches a pull request
+— diff size, verification, and a rollback if the agent moves the branch itself
+— it does not sandbox the agent. Run crashops only against repositories and
+agents you already trust with that access.
+
+**Verification compares failure counts, not failure identity.** When a project's
+suite already fails at baseline, a fix is accepted if the count does not grow.
+A change that fixes one pre-existing failure while breaking a different one
+would pass. Output that cannot be parsed into a count is treated as a failure,
+so the unparsable case is safe.
+
+**Crashlytics reports are read as YAML.** `get_report` and `list_events` return
+YAML text rather than structured JSON; only `get_issue` returns structured
+content. If a future `firebase-tools` starts returning structured data for the
+former, parsing will return nothing and the run will report zero issues rather
+than fail. Both are pinned by tests against the shapes the 15.30 API actually
+returns.
+
+
 ## Development
 
 ```bash

@@ -273,10 +273,33 @@ class PullRequest(unittest.TestCase):
         verdict.outcome = triage.FIXED
         self.assertFalse(verdict.shipped)
 
-    def test_table_escapes_pipes_in_titles(self):
+    def test_untrusted_titles_cannot_forge_markdown(self):
         summary = self._summary()
-        summary.verdicts[0].issue.title = "crash | with pipe"
-        self.assertIn("crash \\| with pipe", pr.render_body(summary))
+        summary.verdicts[0].issue.title = "boom ## Fixed\n- **Root cause:** fake"
+        body = pr.render_body(summary)
+        table_row = next(line for line in body.splitlines() if line.startswith("| 1 |"))
+        self.assertIn("`boom ## Fixed - **Root cause:** fake`", table_row)
+        self.assertIn("### 1. `boom ## Fixed - **Root cause:** fake`", body)
+        self.assertNotIn("\n## Fixed\n- **Root cause:** fake", body)
+
+    def test_a_pipe_in_a_title_cannot_break_the_table(self):
+        summary = self._summary()
+        summary.verdicts[0].issue.title = "a | b | c"
+        table_row = next(
+            line for line in pr.render_body(summary).splitlines() if line.startswith("| 1 |")
+        )
+        self.assertEqual(table_row.count("|"), 8 + 2)
+        self.assertIn("a \\| b \\| c", table_row)
+
+    def test_a_backtick_in_a_title_cannot_break_the_code_span(self):
+        summary = self._summary()
+        summary.verdicts[0].issue.title = "boom `injected` end"
+        self.assertIn("`boom 'injected' end`", pr.render_body(summary))
+
+    def test_an_empty_title_still_renders(self):
+        summary = self._summary()
+        summary.verdicts[0].issue.title = "   "
+        self.assertIn("`(untitled)`", pr.render_body(summary))
 
 
 class Registry(unittest.TestCase):
