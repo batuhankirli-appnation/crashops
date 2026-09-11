@@ -1,0 +1,61 @@
+---
+description: Run or inspect the daily Firebase Crashlytics crash and ANR triage (crashops)
+globs:
+alwaysApply: false
+---
+
+# crashops
+
+`crashops` pulls the last 24 hours of Crashlytics crashes and ANRs, classifies
+them, hands the real candidates to a coding agent, verifies every fix against
+the project's own analyzer and test suite, and opens a single dated pull
+request per project.
+
+Run the tool. Do not reimplement any part of it in chat.
+
+## Commands
+
+- `crashops run` — triage every registered project
+- `crashops run --project <id>` — one project
+- `crashops run --project <id> --dry-run --keep-worktree` — rehearse, nothing pushed
+- `crashops report --project <id> [--date YYYY-MM-DD]` — read a report
+- `crashops doctor` — check prerequisites; it prints the exact fix for each failure
+- `crashops schedule install` — install the daily 09:00 job
+- `crashops forget <id>` — re-triage issues it has already decided on
+
+## Using crashops as the agent inside crashops
+
+To have Cursor's own agent do the fixing, install `cursor-agent`
+(`curl https://cursor.com/install -fsS | bash`) and set in
+`~/.config/crashops/config.toml`:
+
+```toml
+[defaults]
+agent = "cursor-agent"
+```
+
+The adapter is already defined. `crashops doctor` verifies the binary is on
+PATH.
+
+## Reading the outcome
+
+Four states, and the report names which applies to each issue:
+
+- **Fixed** — root cause bound to a line in this repository, small diff,
+  verification passed. The pull request contains these.
+- **Investigated** — real issue, no safe fix; the report says what blocked it.
+  A normal outcome, not a failure.
+- **Device/OS-specific** — concentrated in one device model or OS build with no
+  app frames in the stack. Deliberately not fixed.
+- **Skipped** — below the noise threshold, or already triaged for that version.
+
+## Rules
+
+- A run takes minutes. It starts an agent per candidate and runs the full test
+  suite for each. Do not re-run it because it seems slow.
+- Never open or merge the pull request by hand — one per project per day, and a
+  re-run updates it in place.
+- Do not edit anything under `~/.cache/crashops/`; those worktrees are
+  disposable.
+- Do not loosen the size or concentration thresholds to force a rejected fix
+  through. A rejection means a human should look.

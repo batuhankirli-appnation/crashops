@@ -1,0 +1,313 @@
+# crashops
+
+Every morning at 09:00, `crashops` reads the last 24 hours of Firebase
+Crashlytics crashes and ANRs for each of your apps, works out which ones are
+real bugs in your code and which are a single misbehaving device, hands the
+real ones to a coding agent, verifies every fix against your own analyzer and
+test suite, and opens **one** dated pull request per project.
+
+It works with any agent you already use — Claude Code, Cursor, Codex — and with
+any repository that can tell it how to verify itself.
+
+```
+▸ reverse-image-search — last 24h, agent claude
+  9 issues reported by Crashlytics
+  2 candidates, 3 device-specific, 4 skipped
+  · FATAL io.flutter.plugins.camerax.ProxyApiRegistrar.getDisplay (7 events)
+    verifying
+    ✓ fixed in 4f21c0ab91de
+  · ANR MessageQueue.nativePollOnce (6 events)
+    ✗ verification failed — `flutter test` is not better than the pre-fix baseline
+  pull request: https://github.com/acme/app/pull/912
+  report: ~/crashops/reports/reverse-image-search/2026-09-11.md
+```
+
+---
+
+## Why it exists
+
+Crashlytics tells you *what* crashed. It does not tell you whether the crash is
+worth your morning. Most crash lists are a mix of three very different things:
+
+- a real bug in your code, reproducible across devices and OS builds,
+- a single device model or OS build misbehaving, which no code change fixes,
+- noise — three events from one user.
+
+`crashops` separates them with arithmetic rather than intuition, fixes only the
+first kind, and refuses to ship a fix it cannot prove is safe.
+
+## How it decides
+
+**Noise** — fewer than `min_events` events. Skipped.
+
+**Already triaged** — this issue was decided on for this app version. Skipped,
+until the issue reappears in a *newer* version, which means the previous
+decision did not hold.
+
+**Device/OS-specific** — at least 80% of events come from one device model or
+one OS build, **and** no stack frame belongs to your app's package. Reported and
+noted in Crashlytics, never fixed. The frame check matters: on Android your
+package name appears in the exception message of almost every crash
+(`ComponentInfo{com.your.app/...}`), so only genuine frames count.
+
+**Candidate** — everything else. These go to the agent, one at a time.
+
+## The fix gate
+
+A candidate becomes a commit only if **all four** hold:
+
+1. The agent bound the root cause to a concrete file and line in the repository.
+2. The diff touches at most `max_files_changed` files and `max_lines_changed`
+   lines.
+3. Every `verify` command passes — and where the suite already had failures
+   before the run, the count is no worse than that baseline.
+4. The issue was not classified device/OS-specific.
+
+A fix that fails any of these is rolled back with `git reset --hard` and
+reported as *investigated, not fixed*, with the reason. That is a normal
+outcome, not a failure: a wrong fix costs far more than no fix.
+
+Because each candidate gets its own agent run and its own verification, a
+failing fix can never contaminate a passing one.
+
+## Install
+
+Requires Python 3.11+, `firebase-tools` 15.20+, `gh`, and an agent CLI.
+
+```bash
+uv tool install git+https://github.com/batuhankirli/crashops
+# or
+pipx install git+https://github.com/batuhankirli/crashops
+```
+
+Then the prerequisites:
+
+```bash
+brew install firebase-cli gh      # or: npm i -g firebase-tools
+firebase login
+gh auth login
+```
+
+`firebase-tools` must be 15.20 or newer. Older versions expose only a flat list
+of top issues — no stack traces, no device or OS breakdown — which is exactly
+the data every decision above is made from. `crashops doctor` refuses to run
+against an older version rather than guessing.
+
+## Set up
+
+```bash
+crashops init      # creates ~/.config/crashops/config.toml
+crashops doctor    # checks every prerequisite and names the fix for each failure
+```
+
+Find your Crashlytics app ids:
+
+```bash
+firebase apps:list --project <your-firebase-project-id>
+```
+
+Then register each project in `~/.config/crashops/config.toml`:
+
+```toml
+[defaults]
+agent                = "claude"   # claude | cursor-agent | codex | a custom adapter
+lookback_hours       = 24
+max_issues           = 5          # candidates handed to the agent, per project, per run
+min_events           = 5          # below this an issue is noise
+device_concentration = 0.80       # single OS/device share that marks an issue device-specific
+max_files_changed    = 2
+max_lines_changed    = 40
+
+[[project]]
+id               = "reverse-image-search"
+repo             = "~/Documents/reverse_image_search"
+firebase_project = "reverse-image-search-65343b"
+base_branch      = "test"          # branched from, and the pull request target
+apps = [
+  { platform = "android", app_id = "1:284256391415:android:622bd2daaf74261c4103f2" },
+  { platform = "ios",     app_id = "1:284256391415:ios:994c07ebc9467e544103f2" },
+]
+verify     = ["flutter analyze lib", "flutter test"]
+paths_hint = "Flutter app. Dart under lib/. State management is BLoC."
+```
+
+`verify` is what makes this tool platform-agnostic. A Flutter project declares
+`flutter analyze` and `flutter test`; a native Android project declares
+`./gradlew :app:testDebugUnitTest`; anything that exits non-zero on failure
+works. **A project with no `verify` commands never gets a pull request** —
+there would be no way to prove the fix is safe.
+
+`paths_hint` is optional free text passed to the agent. Use it for conventions
+it cannot infer, not for a tour of the repository.
+
+Rehearse before trusting it:
+
+```bash
+crashops run --project reverse-image-search --dry-run --keep-worktree
+```
+
+A dry run does everything — reads Crashlytics, runs the agent, verifies, stages
+commits — but never pushes, never opens a pull request, never writes a
+Crashlytics note, and never records its decisions. That last part matters: a
+rehearsal does not consume the deduplication state, so the real run still sees
+every issue. `--keep-worktree` leaves the result under
+`~/.cache/crashops/worktrees/` so you can read the diff.
+
+Then schedule it:
+
+```bash
+crashops schedule install          # launchd, 09:00 daily
+crashops schedule status
+```
+
+On Linux, add the crontab line `crashops schedule install` prints for you.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `crashops init` | Create the config directory and a commented registry |
+| `crashops doctor` | Check every prerequisite; prints the exact fix for each failure |
+| `crashops run` | One triage pass over every registered project |
+| `crashops run --project <id>` | Limit to one project (repeatable) |
+| `crashops run --dry-run` | Everything except push, pull request and notes |
+| `crashops run --since 72` | Widen the lookback window to 72 hours |
+| `crashops run --keep-worktree` | Leave the worktree for inspection |
+| `crashops run --agent codex` | Override the configured agent for one run |
+| `crashops report --project <id> [--date YYYY-MM-DD]` | Print a past report |
+| `crashops forget <id>` | Drop remembered decisions so issues are re-triaged |
+| `crashops schedule install\|status\|uninstall` | Manage the daily job |
+| `crashops -v …` | Print every command it runs |
+
+## The pull request
+
+One per project per run, targeting `base_branch`.
+
+- **Branch:** `crashops/<project-id>/<YYYY-MM-DD>`
+- **Title:** `Crashlytics triage 2026-09-11 — 2 fixed, 3 investigated`
+- **Body:** a summary table, then a section per issue — impact, distribution,
+  root cause, the fix, and the verification output that justified shipping it —
+  followed by *Investigated, not fixed* and *Device/OS-specific* sections.
+
+Every commit carries a trailer so any line of the diff maps back to the crash
+that motivated it:
+
+```
+Crashlytics-Issue: cae8279276c8692f856f88b74219af70
+Crashlytics-App:   1:284256391415:android:622bd2daaf74261c4103f2
+Crashlytics-Events: 7
+```
+
+Running twice in one day does not open a second pull request — it appends
+commits to the same branch and rewrites the body.
+
+`crashops` never merges, never force-pushes, and never commits to `main` or to
+your target branch directly.
+
+## Reports
+
+Every run writes `~/crashops/reports/<project>/<YYYY-MM-DD>.md`, including the
+issues that were skipped and why, and any errors the run hit. It is written even
+when no fix ships — a morning where nothing was fixable is still information.
+
+Each triaged Crashlytics issue also gets a note recording the decision and, when
+one exists, the pull request URL. So the answer to "did anyone look at this?"
+lives in Crashlytics, where you will ask the question.
+
+## Choosing an agent
+
+The agent is an adapter, not a dependency. Three are built in:
+
+```toml
+[defaults]
+agent = "claude"        # claude -p …
+# agent = "cursor-agent"  # cursor-agent -p … --force
+# agent = "codex"         # codex exec -s workspace-write …
+```
+
+Add your own with a command template — `{prompt}` becomes the rendered prompt,
+`{prompt_file}` a path to it:
+
+```toml
+[agent.my-agent]
+command = ["my-agent", "--non-interactive", "--file", "{prompt_file}"]
+```
+
+The agent is asked one question about one issue, with the evidence bundle and
+the repository in front of it, and answers with a JSON verdict. Everything the
+verdict claims is then checked by `crashops`, not taken on trust — so swapping
+agents changes who reasons, not what is required of them.
+
+`cursor-agent` needs `curl https://cursor.com/install -fsS | bash`;
+`crashops doctor` will tell you if it is missing.
+
+## Editor integrations
+
+Thin wrappers so you can trigger a run from inside your editor. Neither holds
+any logic — both shell out to the same CLI.
+
+**Claude Code**
+
+```bash
+cp -r integrations/claude-code/skills/crashops ~/.claude/skills/
+```
+
+**Cursor**
+
+```bash
+cp integrations/cursor/crashops.mdc <your-repo>/.cursor/rules/
+```
+
+## Safety
+
+- Your working tree is never touched. All work happens in a disposable git
+  worktree under `~/.cache/crashops/`; no stash, no branch switch, no checkout
+  in your clone.
+- No secrets are stored. It uses your existing `firebase login` and `gh auth`
+  sessions.
+- A lock file per project means a manual run and the scheduled run cannot
+  collide. A lock older than two hours is treated as stale and reclaimed.
+- Verification is not optional. If a `verify` command is missing or its binary
+  is not installed, no pull request is opened for that project.
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `~/.config/crashops/config.toml` | The registry |
+| `~/crashops/reports/<project>/` | Daily Markdown reports |
+| `~/.local/state/crashops/` | Lock files, launchd logs, and the dedupe database |
+| `~/.cache/crashops/worktrees/` | Disposable worktrees |
+
+If `~/.local` is not writable on your machine, `crashops` falls back to
+`~/.crashops/` for state and cache.
+
+## Development
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e .
+.venv/bin/python -m unittest discover -s tests
+```
+
+## Troubleshooting
+
+**`doctor` says firebase-tools is too old.** `brew upgrade firebase-cli`, or
+`npm i -g firebase-tools@latest`. There is no workaround; the older API surface
+does not carry the data.
+
+**Every issue comes back `investigated`.** Read the reason in the report. The
+two common ones are "the fix exceeds the size gate" and "verification failed" —
+both mean the change needs a human. Raising `max_lines_changed` to force fixes
+through defeats the point of the gate.
+
+**An issue you care about was called device-specific.** The report states the
+concentration that triggered it. Lower `device_concentration`, or use
+`crashops forget <project>` after fixing the underlying data.
+
+**Nothing happened at 09:00.** `crashops schedule status`, then read
+`~/.local/state/crashops/launchd.err.log`. launchd does not wake a sleeping Mac;
+it runs the job shortly after the machine wakes.
+
+## Licence
+
+MIT.
