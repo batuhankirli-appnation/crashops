@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from . import config as config_module, doctor, report, run as runner, schedule, state
-from .util import CONFIG_FILE, CrashopsError, ensure_dirs, log, set_verbose, today_stamp
+from .util import CrashopsError, config_file, ensure_dirs, log, set_verbose, today_stamp
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,6 +48,7 @@ def _parser() -> argparse.ArgumentParser:
     execute.add_argument("--keep-worktree", action="store_true", help="leave the worktree for inspection")
     execute.add_argument("--no-notes", action="store_true", help="do not write Crashlytics notes")
     execute.add_argument("--agent", default=None, help="override the configured agent for this run")
+    execute.add_argument("--model", default=None, help="override the model for this run")
     execute.set_defaults(handler=_run)
 
     show = sub.add_parser("report", help="print a past report")
@@ -70,7 +71,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _init(args: argparse.Namespace) -> int:
     ensure_dirs()
-    path = args.config or CONFIG_FILE
+    path = args.config or config_file()
     created = config_module.write_scaffold(path)
     if created:
         log(f"✓ created {path}")
@@ -97,14 +98,7 @@ def _run(args: argparse.Namespace) -> int:
         print(doctor.render(blocking))
         return 1
 
-    if args.agent:
-        if args.agent not in config.agents:
-            raise CrashopsError(
-                f"unknown agent '{args.agent}'. Known: {', '.join(sorted(config.agents))}"
-            )
-        config.defaults.agent = args.agent
-        for project in config.projects:
-            project.agent = None
+    config.override_agent(args.agent, args.model)
 
     options = runner.Options(
         dry_run=args.dry_run,

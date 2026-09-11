@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from crashops import agent, config as config_module, crashlytics, pr, triage, verify
-from crashops.config import AppRef, Config, Defaults, Project
+from crashops.config import Agent, AppRef, Config, Defaults, Project
 from crashops.crashlytics import Distribution, Issue
 from crashops.util import CrashopsError
 
@@ -299,7 +299,7 @@ verify = ["echo ok"]
         project = config.project("demo")
         self.assertEqual(project.base_branch, "test")
         self.assertEqual(project.firebase_project, "42")
-        self.assertEqual(config.agent_command(project)[0], "claude")
+        self.assertEqual(config.resolve_agent(project).name, "claude")
 
     def test_unknown_default_key_is_rejected(self):
         with self.assertRaises(CrashopsError):
@@ -331,11 +331,124 @@ repo = "/demo"
 apps = [{ platform = "ios", app_id = "1:1:ios:a" }]
 """
         )
-        self.assertEqual(config.agent_command(config.project("demo"))[1][0], "my-agent")
+        self.assertEqual(config.resolve_agent(config.project("demo")).binary, "my-agent")
 
     def test_missing_registry_is_a_clear_error(self):
         with self.assertRaises(CrashopsError):
             config_module.load(Path("/tmp/no-such-crashops-config.toml"))
+
+
+class AgentAndModelResolution(unittest.TestCase):
+    def _load(self, body: str) -> Config:
+        handle = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
+        handle.write(body)
+        handle.close()
+        return config_module.load(Path(handle.name))
+
+    BASE = """
+[defaults]
+agent = "claude"
+
+[agent.claude]
+model = "opus"
+
+[agent.codex]
+model = "gpt-5-codex"
+
+[[project]]
+id   = "plain"
+repo = "/a"
+apps = [{ platform = "ios", app_id = "1:1:ios:a" }]
+
+[[project]]
+id    = "picky"
+repo  = "/b"
+apps  = [{ platform = "ios", app_id = "1:1:ios:b" }]
+agent = "codex"
+model = "gpt-5.1-codex-max"
+
+[[project]]
+id    = "inherits"
+repo  = "/c"
+apps  = [{ platform = "ios", app_id = "1:1:ios:c" }]
+agent = "codex"
+"""
+
+    def test_project_without_an_agent_uses_the_default_and_its_model(self):
+        config = self._load(self.BASE)
+        agent = config.resolve_agent(config.project("plain"))
+        self.assertEqual(agent.name, "claude")
+        self.assertEqual(agent.model, "opus")
+
+    def test_project_model_beats_the_agent_model(self):
+        config = self._load(self.BASE)
+        agent = config.resolve_agent(config.project("picky"))
+        self.assertEqual(agent.name, "codex")
+        self.assertEqual(agent.model, "gpt-5.1-codex-max")
+
+    def test_project_inherits_the_named_agents_model(self):
+        config = self._load(self.BASE)
+        self.assertEqual(config.resolve_agent(config.project("inherits")).model, "gpt-5-codex")
+
+    def test_cli_override_wins_over_everything(self):
+        config = self._load(self.BASE)
+        config.override_agent("codex", "o3")
+        for project_id in ("plain", "picky", "inherits"):
+            agent = config.resolve_agent(config.project(project_id))
+            self.assertEqual((agent.name, agent.model), ("codex", "o3"))
+
+    def test_model_only_override_keeps_each_projects_agent(self):
+        config = self._load(self.BASE)
+        config.override_agent(None, "o3")
+        self.assertEqual(config.resolve_agent(config.project("plain")).name, "claude")
+        self.assertEqual(config.resolve_agent(config.project("picky")).name, "codex")
+        self.assertEqual(config.resolve_agent(config.project("plain")).model, "o3")
+
+    def test_a_project_naming_an_unknown_agent_is_rejected(self):
+        with self.assertRaises(CrashopsError):
+            self._load(
+                '[[project]]\nid="a"\nrepo="/a"\n'
+                'apps=[{platform="ios", app_id="1:1:ios:a"}]\nagent="ghost"\n'
+            )
+
+    def test_model_flag_is_appended_only_when_a_model_is_set(self):
+        agent = Agent(name="x", command=["bin", "-p", "{prompt}"], model_args=["--model", "{model}"])
+        self.assertEqual(agent.argv("hi", Path("/p.md")), ["bin", "-p", "hi"])
+        self.assertEqual(
+            agent.with_model("m1").argv("hi", Path("/p.md")),
+            ["bin", "-p", "hi", "--model", "m1"],
+        )
+
+    def test_prompt_file_placeholder_is_substituted(self):
+        agent = Agent(name="x", command=["bin", "--file", "{prompt_file}"])
+        self.assertEqual(agent.argv("hi", Path("/p.md")), ["bin", "--file", "/p.md"])
+
+    def test_a_model_without_model_args_is_a_clear_error(self):
+        agent = Agent(name="x", command=["bin"], model_args=[], model="m1")
+        with self.assertRaises(CrashopsError):
+            agent.argv("hi", Path("/p.md"))
+
+    def test_label_shows_agent_and_model(self):
+        self.assertEqual(Agent(name="codex", command=["c"], model="gpt-5").label(), "codex (gpt-5)")
+        self.assertEqual(Agent(name="codex", command=["c"]).label(), "codex")
+
+    def test_builtin_adapter_can_be_given_a_model_without_restating_its_command(self):
+        config = self._load(
+            '[agent.codex]\nmodel = "gpt-5-codex"\n\n'
+            '[[project]]\nid="a"\nrepo="/a"\n'
+            'apps=[{platform="ios", app_id="1:1:ios:a"}]\nagent="codex"\n'
+        )
+        agent = config.resolve_agent(config.project("a"))
+        self.assertEqual(agent.command[0], "codex")
+        self.assertEqual(agent.model, "gpt-5-codex")
+
+    def test_unknown_agent_key_is_rejected(self):
+        with self.assertRaises(CrashopsError):
+            self._load(
+                '[agent.codex]\nmdoel = "typo"\n\n'
+                '[[project]]\nid="a"\nrepo="/a"\n'
+                'apps=[{platform="ios", app_id="1:1:ios:a"}]\n'
+            )
 
 
 class ReportParsing(unittest.TestCase):

@@ -4,14 +4,26 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .util import CONFIG_FILE, CrashopsError, slugify
+from .util import CrashopsError, config_file, slugify
 
 SUPPORTED_PLATFORMS = {"android", "ios"}
+EXAMPLE_FILE = Path(__file__).parent / "config.example.toml"
 
-DEFAULT_AGENTS: dict[str, list[str]] = {
-    "claude": ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits"],
-    "cursor-agent": ["cursor-agent", "-p", "{prompt}", "--force"],
-    "codex": ["codex", "exec", "-s", "workspace-write", "{prompt}"],
+DEFAULT_MODEL_ARGS = ["--model", "{model}"]
+
+DEFAULT_AGENTS: dict[str, dict] = {
+    "claude": {
+        "command": ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits"],
+        "model_args": DEFAULT_MODEL_ARGS,
+    },
+    "cursor-agent": {
+        "command": ["cursor-agent", "-p", "{prompt}", "--force"],
+        "model_args": DEFAULT_MODEL_ARGS,
+    },
+    "codex": {
+        "command": ["codex", "exec", "-s", "workspace-write", "{prompt}"],
+        "model_args": DEFAULT_MODEL_ARGS,
+    },
 }
 
 
@@ -19,6 +31,43 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
 class AppRef:
     platform: str
     app_id: str
+
+
+@dataclass
+class Agent:
+    name: str
+    command: list[str]
+    model_args: list[str] = field(default_factory=list)
+    model: str | None = None
+
+    @property
+    def binary(self) -> str:
+        return self.command[0]
+
+    def label(self) -> str:
+        return f"{self.name} ({self.model})" if self.model else self.name
+
+    def with_model(self, model: str | None) -> "Agent":
+        return Agent(
+            name=self.name,
+            command=list(self.command),
+            model_args=list(self.model_args),
+            model=model or self.model,
+        )
+
+    def argv(self, prompt: str, prompt_file: Path) -> list[str]:
+        def fill(part: str) -> str:
+            return part.replace("{prompt_file}", str(prompt_file)).replace("{prompt}", prompt)
+
+        argv = [fill(part) for part in self.command]
+        if self.model:
+            if not self.model_args:
+                raise CrashopsError(
+                    f"agent '{self.name}' has a model but no 'model_args', so the model "
+                    "cannot be passed. Add model_args = [\"--model\", \"{model}\"]."
+                )
+            argv += [part.replace("{model}", self.model) for part in self.model_args]
+        return argv
 
 
 @dataclass
@@ -43,6 +92,7 @@ class Project:
     base_branch: str = "test"
     verify: list[str] = field(default_factory=list)
     agent: str | None = None
+    model: str | None = None
     max_issues: int | None = None
     min_events: int | None = None
     paths_hint: str = ""
@@ -56,7 +106,7 @@ class Project:
 class Config:
     defaults: Defaults
     projects: list[Project]
-    agents: dict[str, list[str]]
+    agents: dict[str, Agent]
     path: Path
 
     def project(self, project_id: str) -> Project:
@@ -66,13 +116,13 @@ class Config:
         known = ", ".join(p.id for p in self.projects) or "none"
         raise CrashopsError(f"unknown project '{project_id}'. Registered: {known}")
 
-    def agent_command(self, project: Project) -> tuple[str, list[str]]:
+    def resolve_agent(self, project: Project) -> Agent:
         name = project.agent or self.defaults.agent
-        template = self.agents.get(name)
-        if not template:
+        agent = self.agents.get(name)
+        if not agent:
             known = ", ".join(sorted(self.agents)) or "none"
             raise CrashopsError(f"unknown agent '{name}'. Configured: {known}")
-        return name, template
+        return agent.with_model(project.model)
 
     def limit_issues(self, project: Project) -> int:
         return project.max_issues if project.max_issues is not None else self.defaults.max_issues
@@ -80,27 +130,35 @@ class Config:
     def limit_events(self, project: Project) -> int:
         return project.min_events if project.min_events is not None else self.defaults.min_events
 
+    def override_agent(self, name: str | None, model: str | None) -> None:
+        if name:
+            if name not in self.agents:
+                raise CrashopsError(
+                    f"unknown agent '{name}'. Known: {', '.join(sorted(self.agents))}"
+                )
+            self.defaults.agent = name
+            for project in self.projects:
+                project.agent = None
+        if model:
+            for project in self.projects:
+                project.model = model
+
 
 def load(path: Path | None = None) -> Config:
-    config_path = path or CONFIG_FILE
+    config_path = path or config_file()
     if not config_path.exists():
-        raise CrashopsError(
-            f"no registry at {config_path}. Run `crashops init` to create one."
-        )
+        raise CrashopsError(f"no registry at {config_path}. Run `crashops init` to create one.")
     try:
         raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as error:
         raise CrashopsError(f"{config_path} is not valid TOML: {error}") from error
 
     defaults = _defaults(raw.get("defaults", {}), config_path)
-    agents = dict(DEFAULT_AGENTS)
-    for name, spec in (raw.get("agent") or {}).items():
-        command = spec.get("command")
-        if not isinstance(command, list) or not command:
-            raise CrashopsError(f"[agent.{name}] needs a non-empty 'command' array")
-        agents[name] = [str(part) for part in command]
+    agents = _agents(raw.get("agent") or {})
 
-    projects = [_project(entry, index, config_path) for index, entry in enumerate(raw.get("project", []))]
+    projects = [
+        _project(entry, index, config_path) for index, entry in enumerate(raw.get("project", []))
+    ]
     if not projects:
         raise CrashopsError(f"{config_path} registers no projects. Add a [[project]] table.")
 
@@ -109,6 +167,11 @@ def load(path: Path | None = None) -> Config:
         if project.id in seen:
             raise CrashopsError(f"duplicate project id '{project.id}' in {config_path}")
         seen.add(project.id)
+        if project.agent and project.agent not in agents:
+            raise CrashopsError(
+                f"project '{project.id}' names agent '{project.agent}', which is not configured. "
+                f"Known: {', '.join(sorted(agents))}"
+            )
 
     if defaults.agent not in agents:
         raise CrashopsError(
@@ -117,6 +180,46 @@ def load(path: Path | None = None) -> Config:
         )
 
     return Config(defaults=defaults, projects=projects, agents=agents, path=config_path)
+
+
+def _agents(raw: dict) -> dict[str, Agent]:
+    agents = {
+        name: Agent(
+            name=name,
+            command=list(spec["command"]),
+            model_args=list(spec.get("model_args", [])),
+        )
+        for name, spec in DEFAULT_AGENTS.items()
+    }
+
+    for name, spec in raw.items():
+        if not isinstance(spec, dict):
+            raise CrashopsError(f"[agent.{name}] must be a table")
+        for key in spec:
+            if key not in ("command", "model_args", "model"):
+                raise CrashopsError(f"[agent.{name}]: unknown key '{key}'")
+
+        existing = agents.get(name)
+        command = spec.get("command") or (existing.command if existing else None)
+        if not isinstance(command, list) or not command:
+            raise CrashopsError(
+                f"[agent.{name}] is not a built-in adapter, so it needs a non-empty "
+                "'command' array"
+            )
+        model_args = spec.get("model_args")
+        if model_args is None:
+            model_args = existing.model_args if existing else DEFAULT_MODEL_ARGS
+        if not isinstance(model_args, list):
+            raise CrashopsError(f"[agent.{name}]: 'model_args' must be an array")
+
+        model = spec.get("model")
+        agents[name] = Agent(
+            name=name,
+            command=[str(part) for part in command],
+            model_args=[str(part) for part in model_args],
+            model=str(model) if model else None,
+        )
+    return agents
 
 
 def _defaults(raw: dict, path: Path) -> Defaults:
@@ -144,7 +247,8 @@ def _project(raw: dict, index: int, path: Path) -> Project:
         app_id = str(app.get("app_id", ""))
         if platform not in SUPPORTED_PLATFORMS:
             raise CrashopsError(
-                f"{where}: app platform must be one of {sorted(SUPPORTED_PLATFORMS)}, got '{platform}'"
+                f"{where}: app platform must be one of {sorted(SUPPORTED_PLATFORMS)}, "
+                f"got '{platform}'"
             )
         if not app_id:
             raise CrashopsError(f"{where}: app '{platform}' is missing 'app_id'")
@@ -163,6 +267,7 @@ def _project(raw: dict, index: int, path: Path) -> Project:
         base_branch=str(raw.get("base_branch", "test")),
         verify=[str(command) for command in raw.get("verify", [])],
         agent=raw.get("agent"),
+        model=raw.get("model"),
         max_issues=raw.get("max_issues"),
         min_events=raw.get("min_events"),
         paths_hint=str(raw.get("paths_hint", "")),
@@ -174,51 +279,9 @@ def _project_number(app_id: str) -> str:
     return parts[1] if len(parts) > 1 else ""
 
 
-SCAFFOLD = """\
-# crashops registry
-# Documentation: https://github.com/batuhankirli/crashops
-
-[defaults]
-agent                = "claude"   # claude | cursor-agent | codex | a custom [agent.*] name
-lookback_hours       = 24
-max_issues           = 5          # candidate issues handed to the agent, per project, per run
-min_events           = 5          # issues below this event count are treated as noise
-device_concentration = 0.80       # single OS/device share that marks an issue device-specific
-max_files_changed    = 2          # fix gate: a larger diff is rejected
-max_lines_changed    = 40         # fix gate: a larger diff is rejected
-
-# Register one [[project]] table per app repository.
-#
-#   id               a short, stable identifier; used in branch names and report paths
-#   repo             local git clone; crashops never touches your working tree
-#   firebase_project the Firebase project id (optional; inferred from app_id when omitted)
-#   base_branch      branched from, and the pull request target
-#   apps             one entry per Crashlytics app; find app ids with `firebase apps:list`
-#   verify           commands that must all exit 0 before any fix is allowed into a PR
-#   paths_hint       optional note passed to the agent about where app code lives
-
-# [[project]]
-# id               = "my-app"
-# repo             = "~/Documents/my_app"
-# firebase_project = "my-app-1a2b3c"
-# base_branch      = "test"
-# apps = [
-#   { platform = "android", app_id = "1:000000000000:android:abcdef" },
-#   { platform = "ios",     app_id = "1:000000000000:ios:abcdef" },
-# ]
-# verify = ["flutter analyze lib", "flutter test"]
-
-# Custom agent adapters. {prompt} is replaced with the rendered prompt text,
-# {prompt_file} with a path to a file containing it.
-#
-# [agent.my-agent]
-# command = ["my-agent", "--non-interactive", "--file", "{prompt_file}"]
-"""
-
-
 def write_scaffold(path: Path) -> bool:
     if path.exists():
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(SCAFFOLD, encoding="utf-8")
+    path.write_text(EXAMPLE_FILE.read_text(encoding="utf-8"), encoding="utf-8")
     return True

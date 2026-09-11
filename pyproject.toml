@@ -18,4 +18,4 @@ crashops = "crashops.cli:main"
 include = ["crashops*"]
 
 [tool.setuptools.package-data]
-crashops = ["prompts/*.md", "prompts/*.json"]
+crashops = ["prompts/*.md", "prompts/*.json", "config.example.toml"]

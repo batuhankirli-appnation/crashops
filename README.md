@@ -96,9 +96,21 @@ against an older version rather than guessing.
 ## Set up
 
 ```bash
-crashops init      # creates ~/.config/crashops/config.toml
+crashops init      # creates config.toml from config.example.toml
 crashops doctor    # checks every prerequisite and names the fix for each failure
 ```
+
+`crashops doctor` prints which registry it read, so you always know which file
+is in effect. The registry is resolved in this order:
+
+1. `--config <path>`
+2. `$CRASHOPS_CONFIG`
+3. `config.toml` next to the source tree — this is where it lives when you
+   installed from a git checkout
+4. `~/.config/crashops/config.toml`
+
+The registry holds local repository paths, so it is machine-specific and
+gitignored. `config.example.toml` is the committed template.
 
 Find your Crashlytics app ids:
 
@@ -106,7 +118,7 @@ Find your Crashlytics app ids:
 firebase apps:list --project <your-firebase-project-id>
 ```
 
-Then register each project in `~/.config/crashops/config.toml`:
+Then register each project in `config.toml`:
 
 ```toml
 [defaults]
@@ -118,18 +130,38 @@ device_concentration = 0.80       # single OS/device share that marks an issue d
 max_files_changed    = 2
 max_lines_changed    = 40
 
+[agent.claude]
+model = "opus"
+
+[agent.codex]
+model = "gpt-5-codex"
+
 [[project]]
 id               = "reverse-image-search"
 repo             = "~/Documents/reverse_image_search"
 firebase_project = "reverse-image-search-65343b"
 base_branch      = "test"          # branched from, and the pull request target
+agent            = "codex"         # this project is fixed by codex
+model            = "gpt-5-codex"   # with this model
 apps = [
   { platform = "android", app_id = "1:284256391415:android:622bd2daaf74261c4103f2" },
   { platform = "ios",     app_id = "1:284256391415:ios:994c07ebc9467e544103f2" },
 ]
 verify     = ["flutter analyze lib", "flutter test"]
 paths_hint = "Flutter app. Dart under lib/. State management is BLoC."
+
+[[project]]
+id          = "my-native-app"
+repo        = "~/Documents/my_native_app"
+base_branch = "develop"
+agent       = "claude"             # a different agent entirely
+model       = "sonnet"
+apps        = [{ platform = "android", app_id = "1:111111111111:android:abcdef" }]
+verify      = ["./gradlew :app:lintRelease", "./gradlew :app:testDebugUnitTest"]
 ```
+
+Each project names its own agent and model, so one repository can be fixed by
+Codex and the next by Claude, each on the model you chose for it.
 
 `verify` is what makes this tool platform-agnostic. A Flutter project declares
 `flutter analyze` and `flutter test`; a native Android project declares
@@ -174,6 +206,7 @@ On Linux, add the crontab line `crashops schedule install` prints for you.
 | `crashops run --since 72` | Widen the lookback window to 72 hours |
 | `crashops run --keep-worktree` | Leave the worktree for inspection |
 | `crashops run --agent codex` | Override the configured agent for one run |
+| `crashops run --model opus` | Override the model for one run |
 | `crashops report --project <id> [--date YYYY-MM-DD]` | Print a past report |
 | `crashops forget <id>` | Drop remembered decisions so issues are re-triaged |
 | `crashops schedule install\|status\|uninstall` | Manage the daily job |
@@ -214,23 +247,46 @@ Each triaged Crashlytics issue also gets a note recording the decision and, when
 one exists, the pull request URL. So the answer to "did anyone look at this?"
 lives in Crashlytics, where you will ask the question.
 
-## Choosing an agent
+## Choosing an agent and a model
 
 The agent is an adapter, not a dependency. Three are built in:
 
 ```toml
 [defaults]
-agent = "claude"        # claude -p …
-# agent = "cursor-agent"  # cursor-agent -p … --force
-# agent = "codex"         # codex exec -s workspace-write …
+agent = "claude"          # the agent for any project that does not name one
 ```
 
-Add your own with a command template — `{prompt}` becomes the rendered prompt,
-`{prompt_file}` a path to it:
+A model name only means something to one agent — `opus` is meaningless to
+Codex, `gpt-5-codex` is meaningless to Claude. So there is no global model
+setting. A model is declared on the agent, or on the project:
+
+```toml
+[agent.claude]
+model = "opus"            # the default model whenever claude runs
+
+[[project]]
+id    = "my-app"
+agent = "codex"
+model = "gpt-5.1-codex-max"   # this project overrides the agent's default
+```
+
+Resolution order, most specific first:
+
+`crashops run --model X`  →  the project's `model`  →  the agent's `model`  →
+nothing, and the CLI picks its own default.
+
+Naming a built-in agent to set its model does not mean restating its command —
+`[agent.codex] model = "..."` is enough.
+
+Add your own adapter with a command template. `{prompt}` becomes the rendered
+prompt, `{prompt_file}` a path to it, and `model_args` is appended **only** when
+a model was resolved, so a dangling flag is never passed:
 
 ```toml
 [agent.my-agent]
-command = ["my-agent", "--non-interactive", "--file", "{prompt_file}"]
+command    = ["my-agent", "--non-interactive", "--file", "{prompt_file}"]
+model_args = ["--model", "{model}"]
+model      = "my-default-model"
 ```
 
 The agent is asked one question about one issue, with the evidence bundle and
@@ -239,7 +295,10 @@ verdict claims is then checked by `crashops`, not taken on trust — so swapping
 agents changes who reasons, not what is required of them.
 
 `cursor-agent` needs `curl https://cursor.com/install -fsS | bash`;
-`crashops doctor` will tell you if it is missing.
+`crashops doctor` will tell you if it is missing. Its `--model` flag is taken
+from Cursor's documentation and has not been verified against an installed
+binary — if your `cursor-agent` spells it differently, override `model_args` in
+`[agent.cursor-agent]`.
 
 ## Editor integrations
 
@@ -274,7 +333,7 @@ cp integrations/cursor/crashops.mdc <your-repo>/.cursor/rules/
 
 | Path | What |
 |---|---|
-| `~/.config/crashops/config.toml` | The registry |
+| `<source tree>/config.toml` | The registry (gitignored; falls back to `~/.config/crashops/config.toml`) |
 | `~/crashops/reports/<project>/` | Daily Markdown reports |
 | `~/.local/state/crashops/` | Lock files, launchd logs, and the dedupe database |
 | `~/.cache/crashops/worktrees/` | Disposable worktrees |

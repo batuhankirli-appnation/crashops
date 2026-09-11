@@ -1,0 +1,86 @@
+# crashops registry
+#
+# This file is machine-specific — it holds your local repository paths — so it
+# is gitignored. `crashops init` creates it from config.example.toml.
+#
+# Documentation: https://github.com/batuhankirli/crashops
+
+[defaults]
+agent                = "claude"   # claude | cursor-agent | codex | a custom [agent.*] name
+lookback_hours       = 24
+max_issues           = 5          # candidate issues handed to the agent, per project, per run
+min_events           = 5          # issues below this event count are treated as noise
+device_concentration = 0.80       # single OS/device share that marks an issue device-specific
+max_files_changed    = 2          # fix gate: a larger diff is rejected
+max_lines_changed    = 40         # fix gate: a larger diff is rejected
+
+
+# ── Agents ────────────────────────────────────────────────────────────────────
+#
+# Three adapters ship built in; you only need a section here to change one.
+# `model` is the adapter's default model, used by any project that does not name
+# its own. Leave it out to let the CLI pick its own default.
+#
+# A model name only means something to one agent, which is why the model lives
+# on the agent or on the project — never as a single global setting.
+
+# [agent.claude]
+# model = "opus"                  # opus | sonnet | haiku | a full model id
+
+# [agent.codex]
+# model = "gpt-5-codex"
+
+# [agent.cursor-agent]
+# model = "sonnet-4.5"
+
+# A custom adapter. {prompt} is replaced with the rendered prompt text,
+# {prompt_file} with a path to it. model_args is appended only when a model is
+# resolved for the run, so a dangling flag is never passed.
+#
+# [agent.my-agent]
+# command    = ["my-agent", "--non-interactive", "--file", "{prompt_file}"]
+# model_args = ["--model", "{model}"]
+# model      = "my-default-model"
+
+
+# ── Projects ──────────────────────────────────────────────────────────────────
+#
+# One [[project]] table per app repository. Only registered projects are ever
+# touched.
+#
+#   id               short, stable identifier; used in branch names and report paths
+#   repo             local git clone; crashops never touches your working tree
+#   firebase_project Firebase project id (optional; inferred from app_id when omitted)
+#   base_branch      branched from, and the pull request target
+#   apps             one per Crashlytics app; find ids with `firebase apps:list`
+#   verify           commands that must all pass before a fix may enter a PR
+#   agent            which agent fixes this project (optional; defaults.agent otherwise)
+#   model            which model that agent uses here (optional; the agent's own otherwise)
+#   paths_hint       optional note passed to the agent about where app code lives
+#   max_issues       per-project override of defaults.max_issues (optional)
+#   min_events       per-project override of defaults.min_events (optional)
+
+# [[project]]
+# id               = "my-app"
+# repo             = "~/Documents/my_app"
+# firebase_project = "my-app-1a2b3c"
+# base_branch      = "test"
+# apps = [
+#   { platform = "android", app_id = "1:000000000000:android:abcdef" },
+#   { platform = "ios",     app_id = "1:000000000000:ios:abcdef" },
+# ]
+# verify     = ["flutter analyze lib", "flutter test"]
+# agent      = "codex"
+# model      = "gpt-5.1-codex-max"
+# paths_hint = "Flutter app. Dart under lib/. State management is BLoC."
+
+# A second project can use an entirely different agent, model and toolchain.
+#
+# [[project]]
+# id          = "my-native-app"
+# repo        = "~/Documents/my_native_app"
+# base_branch = "develop"
+# apps        = [{ platform = "android", app_id = "1:111111111111:android:abcdef" }]
+# verify      = ["./gradlew :app:lintRelease", "./gradlew :app:testDebugUnitTest"]
+# agent       = "claude"
+# model       = "sonnet"

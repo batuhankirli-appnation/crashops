@@ -55,10 +55,10 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
     stamp = today_stamp()
     hours = options.lookback_hours or config.defaults.lookback_hours
     start, end = window(hours)
-    agent_name, agent_command = config.agent_command(project)
+    resolved_agent = config.resolve_agent(project)
     branch = f"crashops/{project.slug}/{stamp}"
 
-    log(f"▸ {project.id} — last {hours}h, agent {agent_name}")
+    log(f"▸ {project.id} — last {hours}h, agent {resolved_agent.label()}")
 
     firebase_binary = crashlytics.resolve_firebase_binary()
     connection = state.connect()
@@ -98,7 +98,7 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
                         project=project,
                         worktree=worktree,
                         baseline=baseline,
-                        agent_command=agent_command,
+                        resolved_agent=resolved_agent,
                         errors=errors,
                     )
 
@@ -107,7 +107,7 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
                     date=stamp,
                     branch=branch,
                     window_hours=hours,
-                    agent=agent_name,
+                    agent=resolved_agent.label(),
                     verdicts=verdicts,
                 )
 
@@ -178,7 +178,7 @@ def _process(
     project: Project,
     worktree: vcs.Worktree,
     baseline: verify.Result,
-    agent_command: list[str],
+    resolved_agent,
     errors: list[str],
 ) -> None:
     issue = verdict.issue
@@ -197,7 +197,7 @@ def _process(
     prompt = agent.render_prompt(issue, bundle_path, result_path, config, project)
 
     completed = agent.invoke(
-        agent_command, prompt, worktree.path, timeout=config.defaults.agent_timeout_seconds
+        resolved_agent, prompt, worktree.path, timeout=config.defaults.agent_timeout_seconds
     )
     if not completed.ok and not result_path.exists():
         tail = " ".join(completed.output.splitlines()[-3:]).strip()

@@ -43,8 +43,28 @@ REPORT_DIR = Path(
     os.environ.get("CRASHOPS_REPORT_DIR", Path.home() / "crashops" / "reports")
 ).expanduser()
 
-CONFIG_FILE = CONFIG_DIR / "config.toml"
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 LOCK_STALE_SECONDS = 2 * 60 * 60
+
+
+def is_checkout() -> bool:
+    return (PACKAGE_ROOT / "pyproject.toml").exists()
+
+
+def config_file() -> Path:
+    override = os.environ.get("CRASHOPS_CONFIG")
+    if override:
+        return Path(override).expanduser()
+    beside_source = PACKAGE_ROOT / "config.toml"
+    if beside_source.exists():
+        return beside_source
+    legacy = CONFIG_DIR / "config.toml"
+    if legacy.exists():
+        return legacy
+    return beside_source if is_checkout() else legacy
+
+
+CONFIG_FILE = config_file()
 
 
 class CrashopsError(Exception):

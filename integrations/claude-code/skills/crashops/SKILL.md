@@ -25,6 +25,7 @@ command and read the result.
 | Check prerequisites | `crashops doctor` |
 | Install the 09:00 job | `crashops schedule install` |
 | Re-triage issues it already decided on | `crashops forget <id>` |
+| Try a different agent or model once | `crashops run --agent codex --model gpt-5-codex` |
 
 ## How to use it
 
@@ -60,4 +61,5 @@ regressed" — both mean the change needs a human decision, not a retry.
   disposable and gets removed after each run.
 - Do not merge the pull request. That decision belongs to a human.
 - Do not raise the size or concentration thresholds to force a fix through.
-  Change them in `~/.config/crashops/config.toml` only if the user asks.
+  Change them in the registry only if the user asks. `crashops doctor` prints
+  which registry file is in effect, and which agent and model each project uses.

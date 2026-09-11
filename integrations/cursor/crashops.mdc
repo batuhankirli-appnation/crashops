@@ -22,16 +22,29 @@ Run the tool. Do not reimplement any part of it in chat.
 - `crashops doctor` — check prerequisites; it prints the exact fix for each failure
 - `crashops schedule install` — install the daily 09:00 job
 - `crashops forget <id>` — re-triage issues it has already decided on
+- `crashops run --agent codex --model gpt-5-codex` — try a different agent or model once
 
 ## Using crashops as the agent inside crashops
 
 To have Cursor's own agent do the fixing, install `cursor-agent`
-(`curl https://cursor.com/install -fsS | bash`) and set in
-`~/.config/crashops/config.toml`:
+(`curl https://cursor.com/install -fsS | bash`) and set in the registry
+(`crashops doctor` prints which file that is):
 
 ```toml
 [defaults]
 agent = "cursor-agent"
+
+[agent.cursor-agent]
+model = "sonnet-4.5"
+```
+
+A single project can opt in instead, with its own model:
+
+```toml
+[[project]]
+id    = "my-app"
+agent = "cursor-agent"
+model = "sonnet-4.5"
 ```
 
 The adapter is already defined. `crashops doctor` verifies the binary is on

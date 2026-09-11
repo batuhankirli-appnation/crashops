@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import config as config_module, crashlytics
-from .util import CONFIG_FILE, CrashopsError, run, which
+from .util import CrashopsError, config_file, run, which
 
 OK = "ok"
 WARN = "warn"
@@ -29,7 +29,7 @@ def diagnose(config_path: Path | None = None) -> list[Check]:
     checks.extend(_firebase())
     checks.extend(_github())
 
-    path = config_path or CONFIG_FILE
+    path = config_path or config_file()
     try:
         cfg = config_module.load(path)
     except CrashopsError as error:
@@ -110,24 +110,18 @@ def _github() -> list[Check]:
 
 def _agents(cfg: config_module.Config) -> list[Check]:
     checks: list[Check] = []
-    names = {cfg.defaults.agent} | {
-        project.agent for project in cfg.projects if project.agent
-    }
+    names = {cfg.defaults.agent} | {project.agent for project in cfg.projects if project.agent}
     for name in sorted(filter(None, names)):
-        template = cfg.agents.get(name)
-        if not template:
+        agent = cfg.agents.get(name)
+        if not agent:
             checks.append(Check(FAIL, f"agent {name}", "no adapter configured"))
             continue
-        if which(template[0]):
-            checks.append(Check(OK, f"agent {name}", template[0]))
+        if which(agent.binary):
+            detail = agent.binary + (f", default model {agent.model}" if agent.model else "")
+            checks.append(Check(OK, f"agent {name}", detail))
         else:
             checks.append(
-                Check(
-                    FAIL,
-                    f"agent {name}",
-                    f"'{template[0]}' is not on PATH",
-                    _agent_remedy(name),
-                )
+                Check(FAIL, f"agent {name}", f"'{agent.binary}' is not on PATH", _agent_remedy(name))
             )
     return checks
 
@@ -166,6 +160,18 @@ def _project(cfg: config_module.Config, project: config_module.Project) -> list[
         )
     else:
         checks.append(Check(OK, label, f"{project.repo} → origin/{project.base_branch}"))
+
+    try:
+        resolved = cfg.resolve_agent(project)
+        checks.append(
+            Check(
+                OK,
+                f"{label} agent",
+                f"{resolved.name} · model {resolved.model or '(the CLI default)'}",
+            )
+        )
+    except CrashopsError as error:
+        checks.append(Check(FAIL, f"{label} agent", str(error)))
 
     if not project.verify:
         checks.append(

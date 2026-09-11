@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .config import Config, Project
+from .config import Agent, Config, Project
 from .crashlytics import Issue
 from .util import CommandResult, CrashopsError, run, truncate, which
 
@@ -84,26 +84,17 @@ def scratch_dir(worktree_path: Path) -> Path:
     return path
 
 
-def invoke(
-    command_template: list[str],
-    prompt: str,
-    worktree_path: Path,
-    timeout: int,
-) -> CommandResult:
+def invoke(agent: Agent, prompt: str, worktree_path: Path, timeout: int) -> CommandResult:
     scratch = scratch_dir(worktree_path)
     prompt_file = scratch / "prompt.md"
     prompt_file.write_text(prompt, encoding="utf-8")
 
-    command = [
-        part.replace("{prompt_file}", str(prompt_file)).replace("{prompt}", prompt)
-        for part in command_template
-    ]
-    if not which(command[0]):
+    if not which(agent.binary):
         raise CrashopsError(
-            f"agent binary '{command[0]}' is not on PATH. "
+            f"agent binary '{agent.binary}' is not on PATH. "
             "Install it, or point defaults.agent at a different adapter."
         )
-    return run(command, cwd=worktree_path, timeout=timeout)
+    return run(agent.argv(prompt, prompt_file), cwd=worktree_path, timeout=timeout, stdin_text="")
 
 
 def read_verdict(result_path: Path) -> AgentVerdict:
@@ -159,8 +150,3 @@ def _parse_fenced(raw: str) -> Any:
         return json.loads(raw[start : end + 1])
     except json.JSONDecodeError as error:
         raise CrashopsError(f"the agent's result file is not valid JSON: {error}") from error
-
-
-def check_binary(config: Config, project: Project) -> tuple[str, bool]:
-    name, template = config.agent_command(project)
-    return name, which(template[0]) is not None
