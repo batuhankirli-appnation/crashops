@@ -343,11 +343,17 @@ the repository in front of it, and answers with a JSON verdict. Everything the
 verdict claims is then checked by `crashops`, not taken on trust — so swapping
 agents changes who reasons, not what is required of them.
 
-`cursor-agent` needs `curl https://cursor.com/install -fsS | bash`;
-`crashops doctor` will tell you if it is missing. Its `--model` flag is taken
-from Cursor's documentation and has not been verified against an installed
-binary — if your `cursor-agent` spells it differently, override `model_args` in
-`[agent.cursor-agent]`.
+`cursor-agent` needs `curl https://cursor.com/install -fsS | bash`, then
+`cursor-agent login`; `crashops doctor` tells you if the binary is missing.
+The adapter runs it as `cursor-agent -p "<prompt>" --force --trust`: `-p` is
+non-interactive print mode, `--force` allows tool calls without prompting, and
+`--trust` accepts the workspace so an unattended run cannot stall on a trust
+prompt. `--model` is passed only when a model is set; `cursor-agent models`
+lists the names your account can use.
+
+Do not add `--worktree` to the adapter. crashops already prepares an isolated
+worktree and owns the branch; letting the agent make its own would put the fix
+somewhere crashops never looks.
 
 ## Editor integrations
 

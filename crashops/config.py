@@ -17,7 +17,7 @@ DEFAULT_AGENTS: dict[str, dict] = {
         "model_args": DEFAULT_MODEL_ARGS,
     },
     "cursor-agent": {
-        "command": ["cursor-agent", "-p", "{prompt}", "--force"],
+        "command": ["cursor-agent", "-p", "{prompt}", "--force", "--trust"],
         "model_args": DEFAULT_MODEL_ARGS,
     },
 }
