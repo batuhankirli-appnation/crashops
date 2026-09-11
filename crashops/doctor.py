@@ -131,8 +131,6 @@ def _agent_remedy(name: str) -> str:
         return "curl https://cursor.com/install -fsS | bash"
     if name == "claude":
         return "npm i -g @anthropic-ai/claude-code"
-    if name == "codex":
-        return "npm i -g @openai/codex"
     return "install the agent binary, or point defaults.agent at another adapter"
 
 

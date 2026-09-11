@@ -2,11 +2,9 @@
 #
 # This file is machine-specific — it holds your local repository paths — so it
 # is gitignored. `crashops init` creates it from config.example.toml.
-#
-# Documentation: https://github.com/batuhankirli/crashops
 
 [defaults]
-agent                = "claude"   # claude | cursor-agent | codex | a custom [agent.*] name
+agent                = "claude"   # claude | cursor-agent | a custom [agent.*] name
 lookback_hours       = 24
 max_issues           = 5          # candidate issues handed to the agent, per project, per run
 min_events           = 5          # issues below this event count are treated as noise
@@ -17,18 +15,16 @@ max_lines_changed    = 40         # fix gate: a larger diff is rejected
 
 # ── Agents ────────────────────────────────────────────────────────────────────
 #
-# Three adapters ship built in; you only need a section here to change one.
-# `model` is the adapter's default model, used by any project that does not name
-# its own. Leave it out to let the CLI pick its own default.
+# Two adapters ship built in: claude and cursor-agent. You only need a section
+# here to set a model or change a command.
 #
-# A model name only means something to one agent, which is why the model lives
-# on the agent or on the project — never as a single global setting.
+# `model` is the adapter's default, used by any project that does not name its
+# own. Leave it out to let the CLI pick. A model name only means something to
+# one agent, which is why it lives on the agent or the project — never as a
+# single global setting.
 
-# [agent.claude]
-# model = "opus"                  # opus | sonnet | haiku | a full model id
-
-# [agent.codex]
-# model = "gpt-5-codex"
+[agent.claude]
+model = "claude-sonnet-5"
 
 # [agent.cursor-agent]
 # model = "sonnet-4.5"
@@ -45,8 +41,10 @@ max_lines_changed    = 40         # fix gate: a larger diff is rejected
 
 # ── Projects ──────────────────────────────────────────────────────────────────
 #
-# One [[project]] table per app repository. Only registered projects are ever
-# touched.
+# One [[project]] table per app repository. Repeat the block for every app you
+# want triaged; only registered projects are ever touched. They run one after
+# another in the order they appear here, each in its own worktree, each with
+# its own pull request.
 #
 #   id               short, stable identifier; used in branch names and report paths
 #   repo             local git clone; crashops never touches your working tree
@@ -59,28 +57,49 @@ max_lines_changed    = 40         # fix gate: a larger diff is rejected
 #   paths_hint       optional note passed to the agent about where app code lives
 #   max_issues       per-project override of defaults.max_issues (optional)
 #   min_events       per-project override of defaults.min_events (optional)
+#
+# Find a project's app ids with:
+#
+#   firebase projects:list
+#   firebase apps:list --project <firebase-project-id>
 
-# [[project]]
-# id               = "my-app"
-# repo             = "~/Documents/my_app"
-# firebase_project = "my-app-1a2b3c"
-# base_branch      = "test"
-# apps = [
-#   { platform = "android", app_id = "1:000000000000:android:abcdef" },
-#   { platform = "ios",     app_id = "1:000000000000:ios:abcdef" },
-# ]
-# verify     = ["flutter analyze lib", "flutter test"]
-# agent      = "codex"
-# model      = "gpt-5.1-codex-max"
-# paths_hint = "Flutter app. Dart under lib/. State management is BLoC."
 
-# A second project can use an entirely different agent, model and toolchain.
+# ── Example: three projects ───────────────────────────────────────────────────
+#
+# The first inherits everything from [defaults] and [agent.claude].
 #
 # [[project]]
-# id          = "my-native-app"
-# repo        = "~/Documents/my_native_app"
+# id               = "fotorama"
+# repo             = "~/Documents/fotorama"
+# firebase_project = "ai-photo-studio"
+# base_branch      = "test"
+# apps = [
+#   { platform = "android", app_id = "1:581549533937:android:aaaaaaaaaaaa" },
+#   { platform = "ios",     app_id = "1:581549533937:ios:bbbbbbbbbbbb" },
+# ]
+# verify     = ["flutter analyze lib", "flutter test"]
+# paths_hint = "Flutter app. Dart under lib/. State management is BLoC."
+#
+# The second is iOS only, ships from a different branch, is noisier so it needs
+# a higher floor, and is fixed by Cursor instead.
+#
+# [[project]]
+# id          = "melodia"
+# repo        = "~/Documents/melodia"
 # base_branch = "develop"
-# apps        = [{ platform = "android", app_id = "1:111111111111:android:abcdef" }]
+# apps        = [{ platform = "ios", app_id = "1:183408910932:ios:cccccccccccc" }]
+# verify      = ["flutter analyze lib", "flutter test"]
+# agent       = "cursor-agent"
+# model       = "sonnet-4.5"
+# min_events  = 20
+#
+# The third is a native Android app: a different toolchain entirely, which is
+# all `verify` has to express.
+#
+# [[project]]
+# id          = "faceiq"
+# repo        = "~/Documents/faceiq"
+# base_branch = "test"
+# apps        = [{ platform = "android", app_id = "1:931059767511:android:dddddddddddd" }]
 # verify      = ["./gradlew :app:lintRelease", "./gradlew :app:testDebugUnitTest"]
-# agent       = "claude"
-# model       = "sonnet"
+# max_issues  = 3

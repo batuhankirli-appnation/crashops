@@ -22,7 +22,7 @@ Run the tool. Do not reimplement any part of it in chat.
 - `crashops doctor` — check prerequisites; it prints the exact fix for each failure
 - `crashops schedule install` — install the daily 09:00 job
 - `crashops forget <id>` — re-triage issues it has already decided on
-- `crashops run --agent codex --model gpt-5-codex` — try a different agent or model once
+- `crashops run --agent cursor-agent` — try a different agent or model once
 
 ## Using crashops as the agent inside crashops
 

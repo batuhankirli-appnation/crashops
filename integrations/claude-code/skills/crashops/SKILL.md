@@ -25,7 +25,7 @@ command and read the result.
 | Check prerequisites | `crashops doctor` |
 | Install the 09:00 job | `crashops schedule install` |
 | Re-triage issues it already decided on | `crashops forget <id>` |
-| Try a different agent or model once | `crashops run --agent codex --model gpt-5-codex` |
+| Try a different agent or model once | `crashops run --agent cursor-agent` |
 
 ## How to use it
 

@@ -6,8 +6,8 @@ real bugs in your code and which are a single misbehaving device, hands the
 real ones to a coding agent, verifies every fix against your own analyzer and
 test suite, and opens **one** dated pull request per project.
 
-It works with any agent you already use — Claude Code, Cursor, Codex — and with
-any repository that can tell it how to verify itself.
+It works with the agent you already use — Claude Code or Cursor — and with any
+repository that can tell it how to verify itself.
 
 ```
 ▸ reverse-image-search — last 24h, agent claude
@@ -75,9 +75,10 @@ failing fix can never contaminate a passing one.
 Requires Python 3.11+, `firebase-tools` 15.20+, `gh`, and an agent CLI.
 
 ```bash
-uv tool install git+https://github.com/batuhankirli/crashops
+git clone <this-repo> crashops && cd crashops
+uv tool install .
 # or
-pipx install git+https://github.com/batuhankirli/crashops
+pipx install .
 ```
 
 Then the prerequisites:
@@ -122,7 +123,7 @@ Then register each project in `config.toml`:
 
 ```toml
 [defaults]
-agent                = "claude"   # claude | cursor-agent | codex | a custom adapter
+agent                = "claude"   # claude | cursor-agent | a custom adapter
 lookback_hours       = 24
 max_issues           = 5          # candidates handed to the agent, per project, per run
 min_events           = 5          # below this an issue is noise
@@ -131,37 +132,84 @@ max_files_changed    = 2
 max_lines_changed    = 40
 
 [agent.claude]
-model = "opus"
-
-[agent.codex]
-model = "gpt-5-codex"
+model = "claude-sonnet-5"         # the model that writes the fixes
 
 [[project]]
 id               = "reverse-image-search"
 repo             = "~/Documents/reverse_image_search"
 firebase_project = "reverse-image-search-65343b"
 base_branch      = "test"          # branched from, and the pull request target
-agent            = "codex"         # this project is fixed by codex
-model            = "gpt-5-codex"   # with this model
 apps = [
   { platform = "android", app_id = "1:284256391415:android:622bd2daaf74261c4103f2" },
   { platform = "ios",     app_id = "1:284256391415:ios:994c07ebc9467e544103f2" },
 ]
 verify     = ["flutter analyze lib", "flutter test"]
 paths_hint = "Flutter app. Dart under lib/. State management is BLoC."
-
-[[project]]
-id          = "my-native-app"
-repo        = "~/Documents/my_native_app"
-base_branch = "develop"
-agent       = "claude"             # a different agent entirely
-model       = "sonnet"
-apps        = [{ platform = "android", app_id = "1:111111111111:android:abcdef" }]
-verify      = ["./gradlew :app:lintRelease", "./gradlew :app:testDebugUnitTest"]
 ```
 
-Each project names its own agent and model, so one repository can be fixed by
-Codex and the next by Claude, each on the model you chose for it.
+## Adding more projects
+
+Repeat the `[[project]]` block. There is nothing else to wire up: projects run
+one after another, each in its own worktree, each producing its own pull
+request and its own report. A project is only ever touched if it is in this
+file.
+
+Find the ids you need:
+
+```bash
+firebase projects:list                                   # Firebase project ids
+firebase apps:list --project <firebase-project-id>       # Crashlytics app ids
+```
+
+Then add as many blocks as you have apps. They do not have to look alike — each
+names its own branch, toolchain, agent, model and thresholds:
+
+```toml
+# Flutter, both platforms, everything inherited from [defaults]
+[[project]]
+id               = "fotorama"
+repo             = "~/Documents/fotorama"
+firebase_project = "ai-photo-studio"
+base_branch      = "test"
+apps = [
+  { platform = "android", app_id = "1:581549533937:android:aaaaaaaaaaaa" },
+  { platform = "ios",     app_id = "1:581549533937:ios:bbbbbbbbbbbb" },
+]
+verify = ["flutter analyze lib", "flutter test"]
+
+# iOS only, ships from develop, noisier so it needs a higher floor,
+# and fixed by Cursor rather than the default agent
+[[project]]
+id          = "melodia"
+repo        = "~/Documents/melodia"
+base_branch = "develop"
+apps        = [{ platform = "ios", app_id = "1:183408910932:ios:cccccccccccc" }]
+verify      = ["flutter analyze lib", "flutter test"]
+agent       = "cursor-agent"
+model       = "sonnet-4.5"
+min_events  = 20
+
+# Native Android — a different toolchain, which is all `verify` has to express
+[[project]]
+id          = "faceiq"
+repo        = "~/Documents/faceiq"
+base_branch = "test"
+apps        = [{ platform = "android", app_id = "1:931059767511:android:dddddddddddd" }]
+verify      = ["./gradlew :app:lintRelease", "./gradlew :app:testDebugUnitTest"]
+max_issues  = 3
+```
+
+Check your work before the next 09:00:
+
+```bash
+crashops doctor                        # resolves every project, agent and model
+crashops run --project melodia --dry-run --keep-worktree
+```
+
+`doctor` fails loudly on a repo that is not a clone, a `base_branch` that does
+not exist on the remote, a missing `verify` binary, or an agent that is not on
+PATH — one line per project, with the fix.
+
 
 `verify` is what makes this tool platform-agnostic. A Flutter project declares
 `flutter analyze` and `flutter test`; a native Android project declares
@@ -205,8 +253,8 @@ On Linux, add the crontab line `crashops schedule install` prints for you.
 | `crashops run --dry-run` | Everything except push, pull request and notes |
 | `crashops run --since 72` | Widen the lookback window to 72 hours |
 | `crashops run --keep-worktree` | Leave the worktree for inspection |
-| `crashops run --agent codex` | Override the configured agent for one run |
-| `crashops run --model opus` | Override the model for one run |
+| `crashops run --agent cursor-agent` | Override the configured agent for one run |
+| `crashops run --model claude-opus-5` | Override the model for one run |
 | `crashops report --project <id> [--date YYYY-MM-DD]` | Print a past report |
 | `crashops forget <id>` | Drop remembered decisions so issues are re-triaged |
 | `crashops schedule install\|status\|uninstall` | Manage the daily job |
@@ -249,25 +297,26 @@ lives in Crashlytics, where you will ask the question.
 
 ## Choosing an agent and a model
 
-The agent is an adapter, not a dependency. Three are built in:
+The agent is an adapter, not a dependency. Two ship built in — `claude` and
+`cursor-agent`:
 
 ```toml
 [defaults]
 agent = "claude"          # the agent for any project that does not name one
 ```
 
-A model name only means something to one agent — `opus` is meaningless to
-Codex, `gpt-5-codex` is meaningless to Claude. So there is no global model
-setting. A model is declared on the agent, or on the project:
+A model name only means something to one agent — `claude-sonnet-5` means
+nothing to Cursor's CLI. So there is no global model setting. A model is
+declared on the agent, or on the project:
 
 ```toml
 [agent.claude]
-model = "opus"            # the default model whenever claude runs
+model = "claude-sonnet-5"     # the default model whenever claude runs
 
 [[project]]
 id    = "my-app"
-agent = "codex"
-model = "gpt-5.1-codex-max"   # this project overrides the agent's default
+agent = "cursor-agent"
+model = "sonnet-4.5"          # this project overrides the agent's default
 ```
 
 Resolution order, most specific first:
@@ -276,7 +325,7 @@ Resolution order, most specific first:
 nothing, and the CLI picks its own default.
 
 Naming a built-in agent to set its model does not mean restating its command —
-`[agent.codex] model = "..."` is enough.
+`[agent.claude] model = "..."` is enough.
 
 Add your own adapter with a command template. `{prompt}` becomes the rendered
 prompt, `{prompt_file}` a path to it, and `model_args` is appended **only** when

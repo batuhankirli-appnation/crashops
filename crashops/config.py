@@ -20,10 +20,6 @@ DEFAULT_AGENTS: dict[str, dict] = {
         "command": ["cursor-agent", "-p", "{prompt}", "--force"],
         "model_args": DEFAULT_MODEL_ARGS,
     },
-    "codex": {
-        "command": ["codex", "exec", "-s", "workspace-write", "{prompt}"],
-        "model_args": DEFAULT_MODEL_ARGS,
-    },
 }
 
 

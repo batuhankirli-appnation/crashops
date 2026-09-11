@@ -350,10 +350,10 @@ class AgentAndModelResolution(unittest.TestCase):
 agent = "claude"
 
 [agent.claude]
-model = "opus"
+model = "claude-sonnet-5"
 
-[agent.codex]
-model = "gpt-5-codex"
+[agent.cursor-agent]
+model = "sonnet-4.5"
 
 [[project]]
 id   = "plain"
@@ -364,44 +364,44 @@ apps = [{ platform = "ios", app_id = "1:1:ios:a" }]
 id    = "picky"
 repo  = "/b"
 apps  = [{ platform = "ios", app_id = "1:1:ios:b" }]
-agent = "codex"
-model = "gpt-5.1-codex-max"
+agent = "cursor-agent"
+model = "sonnet-4.6"
 
 [[project]]
 id    = "inherits"
 repo  = "/c"
 apps  = [{ platform = "ios", app_id = "1:1:ios:c" }]
-agent = "codex"
+agent = "cursor-agent"
 """
 
     def test_project_without_an_agent_uses_the_default_and_its_model(self):
         config = self._load(self.BASE)
         agent = config.resolve_agent(config.project("plain"))
         self.assertEqual(agent.name, "claude")
-        self.assertEqual(agent.model, "opus")
+        self.assertEqual(agent.model, "claude-sonnet-5")
 
     def test_project_model_beats_the_agent_model(self):
         config = self._load(self.BASE)
         agent = config.resolve_agent(config.project("picky"))
-        self.assertEqual(agent.name, "codex")
-        self.assertEqual(agent.model, "gpt-5.1-codex-max")
+        self.assertEqual(agent.name, "cursor-agent")
+        self.assertEqual(agent.model, "sonnet-4.6")
 
     def test_project_inherits_the_named_agents_model(self):
         config = self._load(self.BASE)
-        self.assertEqual(config.resolve_agent(config.project("inherits")).model, "gpt-5-codex")
+        self.assertEqual(config.resolve_agent(config.project("inherits")).model, "sonnet-4.5")
 
     def test_cli_override_wins_over_everything(self):
         config = self._load(self.BASE)
-        config.override_agent("codex", "o3")
+        config.override_agent("cursor-agent", "o3")
         for project_id in ("plain", "picky", "inherits"):
             agent = config.resolve_agent(config.project(project_id))
-            self.assertEqual((agent.name, agent.model), ("codex", "o3"))
+            self.assertEqual((agent.name, agent.model), ("cursor-agent", "o3"))
 
     def test_model_only_override_keeps_each_projects_agent(self):
         config = self._load(self.BASE)
         config.override_agent(None, "o3")
         self.assertEqual(config.resolve_agent(config.project("plain")).name, "claude")
-        self.assertEqual(config.resolve_agent(config.project("picky")).name, "codex")
+        self.assertEqual(config.resolve_agent(config.project("picky")).name, "cursor-agent")
         self.assertEqual(config.resolve_agent(config.project("plain")).model, "o3")
 
     def test_a_project_naming_an_unknown_agent_is_rejected(self):
@@ -429,23 +429,23 @@ agent = "codex"
             agent.argv("hi", Path("/p.md"))
 
     def test_label_shows_agent_and_model(self):
-        self.assertEqual(Agent(name="codex", command=["c"], model="gpt-5").label(), "codex (gpt-5)")
-        self.assertEqual(Agent(name="codex", command=["c"]).label(), "codex")
+        self.assertEqual(Agent(name="claude", command=["c"], model="x").label(), "claude (x)")
+        self.assertEqual(Agent(name="claude", command=["c"]).label(), "claude")
 
     def test_builtin_adapter_can_be_given_a_model_without_restating_its_command(self):
         config = self._load(
-            '[agent.codex]\nmodel = "gpt-5-codex"\n\n'
+            '[agent.cursor-agent]\nmodel = "sonnet-4.5"\n\n'
             '[[project]]\nid="a"\nrepo="/a"\n'
-            'apps=[{platform="ios", app_id="1:1:ios:a"}]\nagent="codex"\n'
+            'apps=[{platform="ios", app_id="1:1:ios:a"}]\nagent="cursor-agent"\n'
         )
         agent = config.resolve_agent(config.project("a"))
-        self.assertEqual(agent.command[0], "codex")
-        self.assertEqual(agent.model, "gpt-5-codex")
+        self.assertEqual(agent.command[0], "cursor-agent")
+        self.assertEqual(agent.model, "sonnet-4.5")
 
     def test_unknown_agent_key_is_rejected(self):
         with self.assertRaises(CrashopsError):
             self._load(
-                '[agent.codex]\nmdoel = "typo"\n\n'
+                '[agent.claude]\nmdoel = "typo"\n\n'
                 '[[project]]\nid="a"\nrepo="/a"\n'
                 'apps=[{platform="ios", app_id="1:1:ios:a"}]\n'
             )
