@@ -78,6 +78,16 @@ pull request.
 The fix path below is kept for a later label-triggered workflow; the daily run
 does not use it.
 
+## Running in GitHub Actions
+
+`.github/workflows/triage.yml` runs the daily triage and `.github/workflows/fix.yml`
+attempts a fix, hourly, for every issue labelled `crashops:fix`. Each attempt
+ends in a pull request that says `Fixes #<n>`, or in a comment saying why the
+gate or `verify` rejected it. Both workflows read the committed `crashops.toml`,
+where `repo = "owner/name"` is cloned shallow for each run. They stay dry runs
+until the repository variable `CRASHOPS_LIVE` is `true`. For tokens, Google auth
+and first runs, see [docs/ci-setup.md](docs/ci-setup.md).
+
 ## The fix gate
 
 A candidate becomes a commit only if **all four** hold:

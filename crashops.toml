@@ -1,0 +1,31 @@
+# crashops registry for GitHub Actions.
+#
+# Committed on purpose: it holds no secrets and no local paths. `repo` is an
+# owner/name, which crashops clones shallow at `base_branch` for each run.
+# Local runs keep using the gitignored config.toml with local paths.
+
+[defaults]
+agent                = "claude"   # cursor-agent stays a local-only adapter
+lookback_hours       = 24         # the workflow runs daily
+max_issues           = 5          # new analyses (triage) or fix attempts (fix) per project, per run
+min_events           = 2
+device_concentration = 0.80
+issue_floor_users    = 2          # no GitHub issue below this many impacted users
+issue_min_users      = 5          # device-specific issues need this many users
+max_files_changed    = 2
+max_lines_changed    = 40
+
+[agent.claude]
+model = "claude-sonnet-5"
+
+[[project]]
+id               = "reverse-image-search"
+repo             = "AppNation/reverse_image_search"
+firebase_project = "reverse-image-search-65343b"
+base_branch      = "test"
+apps = [
+  { platform = "android", app_id = "1:284256391415:android:622bd2daaf74261c4103f2" },
+  { platform = "ios",     app_id = "1:284256391415:ios:994c07ebc9467e544103f2" },
+]
+verify     = ["flutter analyze lib", "flutter test"]
+paths_hint = "Flutter app. Dart lives under lib/ (core/, feature/, shared/). Android host code under android/app/src/main/kotlin, iOS under ios/Runner. State management is BLoC; do not introduce setState or Provider."

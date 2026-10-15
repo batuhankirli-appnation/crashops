@@ -1,0 +1,145 @@
+name: fix
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Attempt fixes but push, open and comment nothing"
+        type: boolean
+        default: true
+      project:
+        description: "Limit to one project id (empty = all)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  CRASHOPS_CONFIG: crashops.toml
+  FIREBASE_TOOLS_VERSION: "15.34.0"
+  CLAUDE_CODE_VERSION: "2.1.300"
+
+jobs:
+  projects:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.list.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install .
+      - id: list
+        env:
+          ONLY: ${{ inputs.project }}
+        run: |
+          if [ -n "$ONLY" ]; then
+            ids=$(python -c 'import json, sys; print(json.dumps([sys.argv[1]]))' "$ONLY")
+          else
+            ids=$(crashops projects)
+          fi
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+
+  fix:
+    needs: projects
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.projects.outputs.ids) }}
+    concurrency:
+      group: crashops-${{ matrix.project }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.CRASHOPS_GH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      DRY_RUN: ${{ (github.event_name == 'schedule' && vars.CRASHOPS_LIVE != 'true') || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install crashops, firebase-tools and Claude Code
+        run: |
+          pip install .
+          npm i -g "firebase-tools@${FIREBASE_TOOLS_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      - name: Anything to fix?
+        id: pending
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          repo=$(python - "$PROJECT" <<'PY'
+          import sys
+          from crashops import config
+          print(config.load().project(sys.argv[1]).github_repo)
+          PY
+          )
+          count=$(gh issue list --repo "$repo" --state open --label "crashops:fix" --limit 1 --json number --jq 'length')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "flutter=$(crashops flutter-version --project "$PROJECT")" >> "$GITHUB_OUTPUT"
+      - name: Set up Flutter
+        if: steps.pending.outputs.count != '0'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ steps.pending.outputs.flutter }}
+          cache: true
+      - name: Google auth (workload identity federation)
+        if: steps.pending.outputs.count != '0' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - name: Google auth (service account key)
+        if: steps.pending.outputs.count != '0' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER == ''
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - name: Move Google credentials out of the workspace
+        if: steps.pending.outputs.count != '0'
+        run: |
+          creds="$RUNNER_TEMP/gcp-credentials/credentials.json"
+          mkdir -p "$(dirname "$creds")"
+          mv "$GOOGLE_APPLICATION_CREDENTIALS" "$creds"
+          chmod 600 "$creds"
+          for name in GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE GOOGLE_GHA_CREDS_PATH; do
+            echo "$name=$creds" >> "$GITHUB_ENV"
+          done
+      - name: Git identity for fix commits
+        if: steps.pending.outputs.count != '0'
+        run: |
+          git config --global user.name "crashops"
+          git config --global user.email "crashops@users.noreply.github.com"
+      - name: Run crashops fix
+        if: steps.pending.outputs.count != '0'
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          args=(fix --project "$PROJECT")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          echo "dry run: $DRY_RUN"
+          crashops "${args[@]}" | tee "$RUNNER_TEMP/crashops-fix.md"
+      - name: Job summary
+        if: always() && steps.pending.outputs.count != '0'
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          if [ -s "$RUNNER_TEMP/crashops-fix.md" ]; then
+            { echo "## crashops fix — $PROJECT"; echo; echo '````'; cat "$RUNNER_TEMP/crashops-fix.md"; echo '````'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Remove Google credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/gcp-credentials"

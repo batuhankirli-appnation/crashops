@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .util import run_shell, truncate
+from .util import run_shell, scrubbed_env, truncate
 
 _FLUTTER_COUNTS = re.compile(r"\+(\d+)(?:\s+-(\d+))?\s*(?::|$)", re.MULTILINE)
 _PYTEST_FAILED = re.compile(r"(\d+) failed")
@@ -53,7 +53,7 @@ class Result:
 def run_all(commands: list[str], cwd: Path, timeout: int) -> Result:
     result = Result()
     for command in commands:
-        completed = run_shell(command, cwd=cwd, timeout=timeout)
+        completed = run_shell(command, cwd=cwd, timeout=timeout, base_env=scrubbed_env())
         result.outcomes.append(
             CommandOutcome(
                 command=command,

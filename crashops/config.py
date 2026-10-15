@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 from .util import CrashopsError, config_file, slugify
 
 SUPPORTED_PLATFORMS = {"android", "ios"}
+_OWNER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 EXAMPLE_FILE = Path(__file__).parent / "config.example.toml"
 
 DEFAULT_MODEL_ARGS = ["--model", "{model}"]
@@ -105,6 +107,7 @@ class Project:
     min_events: int | None = None
     paths_hint: str = ""
     github_repo: str = ""
+    remote: bool = False
 
     @property
     def slug(self) -> str:
@@ -277,7 +280,9 @@ def _project(raw: dict, index: int, path: Path) -> Project:
     if not apps:
         raise CrashopsError(f"{where}: 'apps' is empty")
 
-    repo = Path(str(raw["repo"])).expanduser()
+    repo_value = str(raw["repo"])
+    remote = is_owner_name(repo_value)
+    repo = Path(repo_value).expanduser()
     firebase_project = str(raw.get("firebase_project") or _project_number(apps[0].app_id))
 
     return Project(
@@ -292,8 +297,15 @@ def _project(raw: dict, index: int, path: Path) -> Project:
         max_issues=raw.get("max_issues"),
         min_events=raw.get("min_events"),
         paths_hint=str(raw.get("paths_hint", "")),
-        github_repo=str(raw.get("github_repo", "")),
+        github_repo=str(raw.get("github_repo") or (repo_value if remote else "")),
+        remote=remote,
     )
+
+
+def is_owner_name(value: str) -> bool:
+    if not _OWNER_NAME.match(value) or value.endswith(".git"):
+        return False
+    return not Path(value).expanduser().exists()
 
 
 def _project_number(app_id: str) -> str:

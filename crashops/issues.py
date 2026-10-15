@@ -31,7 +31,7 @@ MAX_TITLE = 100
 MAX_FRAMES = 15
 LIST_LIMIT = 1000
 
-READ_ONLY_COMMANDS = {("repo", "view"), ("issue", "list"), ("label", "list")}
+READ_ONLY_COMMANDS = {("repo", "view"), ("issue", "list"), ("label", "list"), ("pr", "list")}
 
 _HEADER_LINE = re.compile(r"^<!-- crashops(-version|-run)?:([^<>]*?) -->$")
 _HEADER_LINES = 3
@@ -409,7 +409,7 @@ class GitHub:
             rows = json.loads(result.stdout or "[]")
         except json.JSONDecodeError as error:
             raise CrashopsError(f"gh issue list returned invalid JSON: {error}") from error
-        return [_existing(row) for row in rows if isinstance(row, dict)]
+        return [existing_from_row(row) for row in rows if isinstance(row, dict)]
 
     def index(self) -> dict[str, list[ExistingIssue]]:
         by_crash: dict[str, list[ExistingIssue]] = {}
@@ -422,7 +422,7 @@ class GitHub:
     def find(self, crash_id: str, index: dict[str, list[ExistingIssue]]) -> list[ExistingIssue]:
         return index.get(crash_id, [])
 
-    def ensure_labels(self, names: list[str]) -> None:
+    def ensure_labels(self, names: list[str], descriptions: dict[str, str] | None = None) -> None:
         result = self._gh(
             ["label", "list", "--repo", self.repo, "--limit", "500", "--json", "name"]
         )
@@ -432,13 +432,16 @@ class GitHub:
         for name in dict.fromkeys(names):
             if name.lower() in existing:
                 continue
-            color = LABEL_COLOR if name == LABEL else PLATFORM_LABEL_COLOR
+            color = LABEL_COLOR if name.startswith(LABEL) else PLATFORM_LABEL_COLOR
+            description = (descriptions or {}).get(name) or (
+                LABEL_DESCRIPTION if name == LABEL else f"{name} platform"
+            )
             if self.dry_run:
                 self._print(f"WOULD CREATE LABEL `{name}` in {self.repo}")
                 continue
             created = self._gh(
                 ["label", "create", name, "--repo", self.repo, "--color", color,
-                 "--description", LABEL_DESCRIPTION if name == LABEL else f"{name} platform"]
+                 "--description", description]
             )
             if not created.ok:
                 raise CrashopsError(f"could not create label '{name}': {created.output}")
@@ -469,12 +472,50 @@ class GitHub:
         return created.stdout.strip().splitlines()[-1].strip()
 
     def _comment(self, plan: Plan) -> None:
-        with _body_file(plan.body) as path:
+        self.comment_on(plan.existing.number, plan.body)
+
+    def comment_on(self, number: int, body: str) -> None:
+        if self.dry_run:
+            self._print("\n".join(["=" * 78, f"WOULD COMMENT on #{number} in {self.repo}", "-" * 78, body]))
+            return
+        with _body_file(body) as path:
             commented = self._gh(
-                ["issue", "comment", str(plan.existing.number), "--repo", self.repo, "--body-file", path]
+                ["issue", "comment", str(number), "--repo", self.repo, "--body-file", path]
             )
         if not commented.ok:
-            raise CrashopsError(f"could not comment on #{plan.existing.number}: {commented.output}")
+            raise CrashopsError(f"could not comment on #{number}: {commented.output}")
+
+    def swap_label(self, number: int, remove: str, add: str) -> None:
+        if self.dry_run:
+            self._print(f"WOULD RELABEL #{number} in {self.repo}: -{remove} +{add}")
+            return
+        edited = self._gh(
+            ["issue", "edit", str(number), "--repo", self.repo, "--remove-label", remove, "--add-label", add]
+        )
+        if not edited.ok:
+            raise CrashopsError(f"could not relabel #{number}: {edited.output}")
+
+    def labelled_open_issues(self, label: str) -> list[dict]:
+        return self._json_list(
+            ["issue", "list", "--repo", self.repo, "--state", "open", "--label", label,
+             "--limit", str(LIST_LIMIT), "--json", "number,title,body,labels,url"]
+        )
+
+    def open_pull_requests(self) -> list[dict]:
+        return self._json_list(
+            ["pr", "list", "--repo", self.repo, "--state", "open",
+             "--limit", str(LIST_LIMIT), "--json", "number,headRefName,body,url"]
+        )
+
+    def _json_list(self, args: list[str]) -> list[dict]:
+        result = self._gh(args)
+        if not result.ok:
+            raise CrashopsError(f"gh {' '.join(args[:2])} failed in {self.repo}: {result.output}")
+        try:
+            rows = json.loads(result.stdout or "[]")
+        except json.JSONDecodeError as error:
+            raise CrashopsError(f"gh {' '.join(args[:2])} returned invalid JSON: {error}") from error
+        return [row for row in rows if isinstance(row, dict)]
 
     def _print(self, text: str) -> None:
         print(text, file=self._out, flush=True)
@@ -507,7 +548,7 @@ def _body_file(body: str) -> Iterator[str]:
         path.unlink(missing_ok=True)
 
 
-def _existing(row: dict) -> ExistingIssue:
+def existing_from_row(row: dict) -> ExistingIssue:
     comments = row.get("comments") or []
     return ExistingIssue(
         number=int(row.get("number", 0)),
