@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Project
-from .triage import CANDIDATE, DEVICE_SPECIFIC, FIXED, KNOWN, NOISE, Verdict
+from .triage import BELOW_FLOOR, CANDIDATE, DEVICE_SPECIFIC, FIXED, KNOWN, NOISE, Verdict
 from .util import CrashopsError, debug, run
 
 DECISION_LABEL = {
@@ -13,6 +13,7 @@ DECISION_LABEL = {
     DEVICE_SPECIFIC: "Device/OS-specific",
     KNOWN: "Already triaged",
     NOISE: "Below noise threshold",
+    BELOW_FLOOR: "Too few users to file",
 }
 
 

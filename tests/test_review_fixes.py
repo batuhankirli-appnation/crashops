@@ -80,13 +80,36 @@ class ConcentrationDenominator(unittest.TestCase):
         verdicts = triage.classify([issue], config, project, ["com.app"], set())
         self.assertEqual(verdicts[0].bucket, triage.CANDIDATE)
 
-    def test_share_never_exceeds_one(self):
+    def test_a_report_larger_than_the_issue_is_discarded_not_clamped(self):
         client = FakeClient({crashlytics.REPORT_TOP_ANDROID_DEVICES: [group("OnePlus", 50)]})
         issue = Issue(
             id="a", title="t", subtitle="", error_type="FATAL", events=10, users=5, app=ANDROID
         )
         crashlytics.enrich(client, issue, "s", "e")
-        self.assertLessEqual(issue.devices[0].share, 1.0)
+        self.assertEqual(issue.devices, [])
+        self.assertEqual(issue.unscoped_reports, [crashlytics.REPORT_TOP_ANDROID_DEVICES])
+
+    def test_apple_device_subgroups_are_flattened(self):
+        client = FakeClient(
+            {
+                crashlytics.REPORT_TOP_APPLE_DEVICES: [
+                    {
+                        "metrics": [{"eventsCount": "9"}],
+                        "subgroups": [
+                            {"metrics": [{"eventsCount": "5"}], "device": {"displayName": "Apple (iPhone18,2)"}},
+                            {"metrics": [{"eventsCount": "4"}], "device": {"displayName": "Apple (iPhone18,1)"}},
+                        ],
+                    }
+                ]
+            }
+        )
+        issue = Issue(
+            id="a", title="t", subtitle="", error_type="FATAL", events=9, users=7,
+            app=AppRef(platform="ios", app_id="1:1:ios:x"),
+        )
+        crashlytics.enrich(client, issue, "s", "e")
+        self.assertEqual([item.label for item in issue.devices], ["Apple (iPhone18,2)", "Apple (iPhone18,1)"])
+        self.assertAlmostEqual(issue.devices[0].share, 5 / 9, places=3)
 
 
 class DedupeVersion(unittest.TestCase):

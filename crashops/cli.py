@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crashops",
-        description="Daily Firebase Crashlytics crash and ANR triage, fix, and pull request automation.",
+        description="Daily Firebase Crashlytics crash and ANR triage, filed as GitHub issues.",
     )
     parser.add_argument("--config", type=Path, default=None, help="registry path")
     parser.add_argument("-v", "--verbose", action="store_true", help="print every command")
@@ -43,7 +43,7 @@ def _parser() -> argparse.ArgumentParser:
 
     execute = sub.add_parser("run", help="run one triage pass")
     execute.add_argument("--project", action="append", default=[], help="limit to a project id")
-    execute.add_argument("--dry-run", action="store_true", help="do everything except push, PR and notes")
+    execute.add_argument("--dry-run", action="store_true", help="print the GitHub issues that would be created or commented on, and write nothing")
     execute.add_argument("--since", type=int, default=None, metavar="HOURS", help="lookback window")
     execute.add_argument("--keep-worktree", action="store_true", help="leave the worktree for inspection")
     execute.add_argument("--no-notes", action="store_true", help="do not write Crashlytics notes")

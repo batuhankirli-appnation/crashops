@@ -5,9 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import agent, crashlytics, pr, report, state, triage, vcs, verify
+from . import issues as github_issues
 from .config import Config, Project
 from .crashlytics import CrashlyticsClient
-from .triage import DEVICE_SPECIFIC, FIXED, INVESTIGATED, Verdict
+from .triage import CANDIDATE, DEVICE_SPECIFIC, FIXED, INVESTIGATED, Verdict
 from .util import (
     CrashopsError,
     debug,
@@ -57,12 +58,12 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
     start, end = window(hours)
     resolved_agent = config.resolve_agent(project)
     branch = f"crashops/{project.slug}/{stamp}"
+    min_users = config.defaults.issue_min_users
 
     log(f"▸ {project.id} — last {hours}h, agent {resolved_agent.label()}")
 
     firebase_binary = crashlytics.resolve_firebase_binary()
     connection = state.connect()
-    seen = state.seen_keys(connection, project.id)
 
     with project_lock(project.id):
         with CrashlyticsClient(firebase_binary, project) as client:
@@ -76,81 +77,198 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
                 crashlytics.enrich(client, issue, start, end)
 
             identifiers = triage.app_identifiers(project.repo)
-            verdicts = triage.classify(issues, config, project, identifiers, seen)
-            selected = triage.candidates(verdicts, config.limit_issues(project))
+            verdicts = triage.classify(issues, config, project, identifiers, set())
+            filing = [verdict for verdict in verdicts if github_issues.should_file(verdict, min_users)]
+            device_count = sum(1 for v in verdicts if v.bucket == DEVICE_SPECIFIC)
             log(
-                f"  {len(selected)} candidates, "
-                f"{sum(1 for v in verdicts if v.bucket == DEVICE_SPECIFIC)} device-specific, "
-                f"{len(verdicts) - len(selected) - sum(1 for v in verdicts if v.bucket == DEVICE_SPECIFIC)} skipped"
+                f"  {sum(1 for v in verdicts if v.bucket == CANDIDATE)} candidates, "
+                f"{device_count} device-specific, "
+                f"{len(verdicts) - len(filing)} not filed"
             )
 
-            worktree = None
-            try:
-                worktree = vcs.prepare(project.repo, project.base_branch, branch, stamp, project.slug)
-                baseline = _baseline(project, config, worktree)
-                if selected and not _verifiable(project, baseline, errors):
-                    selected = []
-
-                for verdict in selected:
-                    try:
-                        _process(
-                            verdict=verdict,
-                            config=config,
-                            project=project,
-                            worktree=worktree,
-                            baseline=baseline,
-                            resolved_agent=resolved_agent,
-                            errors=errors,
-                        )
-                    except CrashopsError as error:
-                        errors.append(f"{verdict.issue.id}: {error}")
-                        log(f"    x {error}")
-                        if not worktree.is_clean():
-                            errors.append(
-                                "the worktree could not be returned to a known state, so no "
-                                "further candidate was attempted"
-                            )
-                            break
-
-                summary = pr.RunSummary(
-                    project=project,
-                    date=stamp,
-                    branch=branch,
-                    window_hours=hours,
-                    agent=resolved_agent.label(),
-                    verdicts=verdicts,
+            github = github_issues.GitHub(
+                github_issues.resolve_repo(project), dry_run=options.dry_run
+            )
+            index = github.index()
+            plans = [
+                github_issues.decide(
+                    verdict,
+                    github.find(verdict.issue.id, index),
+                    github_issues.newest_version(verdict.issue),
+                    stamp,
                 )
+                for verdict in filing
+            ]
 
-                pr_url = ""
-                if summary.fixed and not options.dry_run:
-                    worktree.push()
-                    pr_url = pr.create_or_update(
-                        repo=project.repo,
-                        branch=branch,
-                        base=project.base_branch,
-                        title=summary.title(),
-                        body=pr.render_body(summary, report.path_for(project.id, stamp)),
+            needs_analysis = [
+                plan
+                for plan in plans
+                if plan.kind == github_issues.NEW and plan.verdict.bucket == CANDIDATE
+            ]
+            limit = config.limit_issues(project)
+            for plan in needs_analysis[limit:]:
+                plan.kind = github_issues.SKIP
+                plan.reason = f"over the max_issues limit of {limit} new analyses per run"
+            _analyse_all(
+                [plan.verdict for plan in needs_analysis[:limit]],
+                config,
+                project,
+                branch,
+                stamp,
+                resolved_agent,
+                options,
+                errors,
+            )
+
+            for plan in plans:
+                github_issues.prepare(plan, hours, stamp)
+            labels = [
+                label
+                for plan in plans
+                if plan.kind == github_issues.NEW
+                for label in plan.labels
+            ]
+            if labels:
+                github.ensure_labels(labels)
+
+            for plan in plans:
+                log(f"  · {plan.describe()}")
+                try:
+                    plan.url = github.apply(plan)
+                except CrashopsError as error:
+                    errors.append(f"{plan.crash_id}: {error}")
+                    log(f"    x {error}")
+
+            summary = pr.RunSummary(
+                project=project,
+                date=stamp,
+                branch="",
+                window_hours=hours,
+                agent=resolved_agent.label(),
+                verdicts=verdicts,
+            )
+
+            report_path = report.write(summary, "", errors, plans=plans, github_repo=github.repo)
+            log(f"  report: {report_path}")
+
+            if not options.dry_run and not options.skip_notes:
+                _write_issue_notes(client, plans, stamp, errors)
+
+            if not options.dry_run:
+                _persist(connection, project.id, stamp, verdicts, "", "", summary)
+            report.notify(f"crashops · {project.id}", summary.headline())
+
+            return ProjectOutcome(project.id, summary, "", report_path, errors)
+
+
+def _analyse_all(
+    verdicts: list[Verdict],
+    config: Config,
+    project: Project,
+    branch: str,
+    stamp: str,
+    resolved_agent,
+    options: Options,
+    errors: list[str],
+) -> None:
+    if not verdicts:
+        return
+    worktree = None
+    try:
+        worktree = vcs.prepare(project.repo, project.base_branch, branch, stamp, project.slug)
+        for verdict in verdicts:
+            try:
+                _analyse(verdict, config, project, worktree, resolved_agent, errors)
+            except CrashopsError as error:
+                verdict.outcome = INVESTIGATED
+                verdict.rejected_by_gate = str(error)
+                errors.append(f"{verdict.issue.id}: {error}")
+                log(f"    x {error}")
+                if not worktree.is_clean():
+                    errors.append(
+                        "the worktree could not be returned to a known state, so no further "
+                        "issue was analysed"
                     )
-                    log(f"  pull request: {pr_url}")
-                elif summary.fixed:
-                    log(f"  dry run — {len(summary.fixed)} fix(es) staged on {branch}, not pushed")
-                else:
-                    log("  nothing passed the fix gate; no pull request opened")
+                    break
+    finally:
+        if worktree:
+            vcs.discard(worktree, keep=options.keep_worktree)
 
-                report_path = report.write(summary, pr_url, errors)
-                log(f"  report: {report_path}")
 
-                if not options.dry_run and not options.skip_notes:
-                    _write_notes(client, summary, pr_url, errors)
+def _analyse(
+    verdict: Verdict,
+    config: Config,
+    project: Project,
+    worktree: vcs.Worktree,
+    resolved_agent,
+    errors: list[str],
+) -> None:
+    issue = verdict.issue
+    verdict.outcome = INVESTIGATED
+    safe_point = worktree.head()
+    scratch = agent.scratch_dir(worktree.path)
+    bundle_path = scratch / f"{issue.id}-evidence.json"
+    bundle_path.write_text(
+        json.dumps(triage.evidence_bundle(verdict, project), indent=2, default=str),
+        encoding="utf-8",
+    )
 
-                if not options.dry_run:
-                    _persist(connection, project.id, stamp, verdicts, branch, pr_url, summary)
-                report.notify(f"crashops · {project.id}", summary.headline())
+    log(f"  · analysing {issue.error_type} {issue.title[:60]} ({issue.events} events)")
+    prompt = agent.render_prompt(
+        issue, bundle_path, None, config, project, template=agent.ANALYSIS_PROMPT
+    )
+    try:
+        completed = agent.invoke(
+            resolved_agent,
+            prompt,
+            worktree.path,
+            timeout=config.defaults.agent_timeout_seconds,
+            analysis=True,
+        )
+    finally:
+        if worktree.head() != safe_point or not worktree.is_clean():
+            errors.append(f"{issue.id}: the agent changed the repository in an analysis-only run")
+            log("    ! the agent changed the repository; the change was discarded")
+        worktree.reset_to(safe_point)
 
-                return ProjectOutcome(project.id, summary, pr_url, report_path, errors)
-            finally:
-                if worktree:
-                    vcs.discard(worktree, keep=options.keep_worktree or options.dry_run)
+    if not completed.ok:
+        tail = " ".join(completed.output.splitlines()[-3:]).strip()
+        verdict.rejected_by_gate = (
+            f"the agent exited {completed.code}" + (f" — {truncate(tail, 300)}" if tail else "")
+        )
+        errors.append(f"{issue.id}: agent exited {completed.code}. {truncate(tail, 300)}")
+        log(f"    x agent exited {completed.code}: {truncate(tail, 200)}")
+        return
+
+    try:
+        answer = agent.verdict_from_reply(completed.stdout)
+    except CrashopsError as error:
+        verdict.rejected_by_gate = str(error)
+        errors.append(f"{issue.id}: {error}")
+        return
+
+    verdict.root_cause = answer.root_cause
+    verdict.fix_summary = answer.fix_summary
+    verdict.confidence = answer.confidence
+    verdict.evidence = answer.evidence
+    log(f"    ✓ analysed ({answer.confidence} confidence)")
+
+
+def _write_issue_notes(
+    client: CrashlyticsClient,
+    plans: list[github_issues.Plan],
+    stamp: str,
+    errors: list[str],
+) -> None:
+    for plan in plans:
+        if plan.kind not in (github_issues.NEW, github_issues.REOPEN) or not plan.url:
+            continue
+        action = "filed" if plan.kind == github_issues.NEW else "reopened"
+        note = f"crashops {stamp}: {action} {plan.url}"
+        try:
+            client.add_note(plan.verdict.issue.app, plan.crash_id, note)
+        except CrashopsError as error:
+            errors.append(f"could not add a note to {plan.crash_id}: {error}")
 
 
 def _verifiable(project: Project, baseline: verify.Result, errors: list[str]) -> bool:
