@@ -100,8 +100,8 @@ class Plan:
         return self.verdict.issue.id
 
     def describe(self) -> str:
-        target = f"#{self.existing.number}" if self.existing else "new issue"
-        return f"{self.kind} {target} — {self.title} ({self.reason})"
+        target = f" #{self.existing.number}" if self.existing else ""
+        return f"{self.kind}{target} — {self.title} ({self.reason})"
 
 
 def _version_key(label: str) -> tuple[tuple[int, ...], int] | None:
