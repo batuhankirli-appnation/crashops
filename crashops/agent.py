@@ -8,7 +8,7 @@ from typing import Any
 
 from .config import Agent, Config, Project
 from .crashlytics import Issue
-from .util import CommandResult, CrashopsError, run, truncate, which
+from .util import AGENT_CREDENTIALS, CommandResult, CrashopsError, run, scrubbed_env, truncate, which
 
 SCRATCH = ".crashops"
 VALID_CLASSIFICATIONS = {"fixed", "investigated"}
@@ -106,7 +106,13 @@ def invoke(
         cwd=worktree_path,
         timeout=timeout,
         stdin_text="",
+        base_env=agent_env(agent),
     )
+
+
+def agent_env(agent: Agent) -> dict[str, str]:
+    credential = AGENT_CREDENTIALS.get(agent.name) or AGENT_CREDENTIALS.get(Path(agent.binary).name)
+    return scrubbed_env({credential} if credential else set())
 
 
 def read_verdict(result_path: Path) -> AgentVerdict:

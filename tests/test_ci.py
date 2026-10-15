@@ -4,10 +4,11 @@ import io
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from crashops import config as config_module
-from crashops import fix, util, workspace
+from crashops import agent, fix, util, verify, workspace
 from crashops import issues as github_issues
 from crashops import run as runner
 from crashops.config import Agent, AppRef, Config, Defaults, Project
@@ -262,6 +263,61 @@ class FixDryRun(unittest.TestCase):
         self.assertTrue(body.startswith("Fixes #12\n"))
         self.assertNotIn("<!--", body)
         self.assertNotIn("@someone", body)
+
+
+LEAKY_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/home/runner",
+    "GH_TOKEN": "ghp_secret",
+    "GITHUB_TOKEN": "ghs_secret",
+    "GOOGLE_APPLICATION_CREDENTIALS": "/work/gha-creds.json",
+    "GOOGLE_GHA_CREDS_PATH": "/work/gha-creds.json",
+    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE": "/work/gha-creds.json",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc",
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "https://oidc",
+    "ACTIONS_RUNTIME_TOKEN": "runtime",
+    "MY_API_KEY": "k",
+    "CLAUDE_CODE_OAUTH_TOKEN": "claude-oauth",
+    "CURSOR_API_KEY": "cursor-key",
+}
+SECRETS = [
+    "GH_TOKEN", "GITHUB_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GHA_CREDS_PATH",
+    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RUNTIME_TOKEN", "MY_API_KEY",
+]
+
+
+def _parse_env(output: str) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+
+
+class ScrubbedSubprocessEnv(unittest.TestCase):
+    def test_the_agent_process_sees_only_its_own_credential(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict("os.environ", LEAKY_ENV, clear=True):
+            fake_claude = Agent(name="claude", command=["env"])
+            completed = agent.invoke(fake_claude, "prompt", Path(directory), timeout=30)
+        seen = _parse_env(completed.stdout)
+        for name in SECRETS + ["CURSOR_API_KEY"]:
+            self.assertNotIn(name, seen)
+        self.assertEqual(seen["CLAUDE_CODE_OAUTH_TOKEN"], "claude-oauth")
+        self.assertEqual(seen["PATH"], "/usr/bin:/bin")
+        self.assertEqual(seen["HOME"], "/home/runner")
+
+    def test_the_cursor_adapter_keeps_its_key_and_nothing_else(self):
+        with mock.patch.dict("os.environ", LEAKY_ENV, clear=True):
+            env = agent.agent_env(Agent(name="cursor-agent", command=["cursor-agent"]))
+        self.assertEqual(env["CURSOR_API_KEY"], "cursor-key")
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
+        self.assertNotIn("GH_TOKEN", env)
+
+    def test_verify_commands_get_no_secrets_at_all(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict("os.environ", LEAKY_ENV, clear=True):
+            result = verify.run_all(["env"], Path(directory), timeout=30)
+        seen = _parse_env(result.outcomes[0].output)
+        for name in SECRETS + ["CLAUDE_CODE_OAUTH_TOKEN", "CURSOR_API_KEY"]:
+            self.assertNotIn(name, seen)
+        self.assertEqual(seen["HOME"], "/home/runner")
+        self.assertIn("PATH", seen)
 
 
 if __name__ == "__main__":

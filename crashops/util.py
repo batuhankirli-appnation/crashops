@@ -103,15 +103,46 @@ def debug(message: str) -> None:
         print(f"  · {message}", file=sys.stderr, flush=True)
 
 
+AGENT_CREDENTIALS = {"claude": "CLAUDE_CODE_OAUTH_TOKEN", "cursor-agent": "CURSOR_API_KEY"}
+_SECRET_NAMES = {
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GHA_CREDS_PATH",
+}
+_SECRET_PREFIXES = ("CLOUDSDK_", "ACTIONS_")
+_SECRET_PARTS = ("TOKEN", "SECRET", "KEY", "PASSWORD", "CREDENTIAL", "CREDS")
+
+
+def is_secret_variable(name: str) -> bool:
+    upper = name.upper()
+    return (
+        upper in _SECRET_NAMES
+        or upper.startswith(_SECRET_PREFIXES)
+        or any(part in upper for part in _SECRET_PARTS)
+    )
+
+
+def scrubbed_env(keep: set[str] | frozenset[str] = frozenset(), source=None) -> dict[str, str]:
+    environment = os.environ if source is None else source
+    return {
+        name: value
+        for name, value in environment.items()
+        if name in keep or not is_secret_variable(name)
+    }
+
+
 def run(
     args: list[str],
     cwd: Path | None = None,
     timeout: int = 900,
     env: dict[str, str] | None = None,
     stdin_text: str | None = None,
+    base_env: dict[str, str] | None = None,
 ) -> CommandResult:
     debug(f"$ {' '.join(args)}" + (f"   (cwd={cwd})" if cwd else ""))
-    merged_env = {**os.environ, **(env or {})}
+    merged_env = {**(os.environ if base_env is None else base_env), **(env or {})}
     try:
         completed = subprocess.run(
             args,
@@ -129,12 +160,18 @@ def run(
     return CommandResult(completed.returncode, completed.stdout or "", completed.stderr or "")
 
 
-def run_shell(command: str, cwd: Path | None = None, timeout: int = 1800) -> CommandResult:
+def run_shell(
+    command: str,
+    cwd: Path | None = None,
+    timeout: int = 1800,
+    base_env: dict[str, str] | None = None,
+) -> CommandResult:
     debug(f"$ {command}" + (f"   (cwd={cwd})" if cwd else ""))
     try:
         completed = subprocess.run(
             command,
             cwd=str(cwd) if cwd else None,
+            env=dict(os.environ if base_env is None else base_env),
             shell=True,
             capture_output=True,
             text=True,

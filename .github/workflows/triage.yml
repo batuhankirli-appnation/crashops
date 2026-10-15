@@ -30,6 +30,8 @@ jobs:
       ids: ${{ steps.list.outputs.ids }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -63,6 +65,8 @@ jobs:
       DRY_RUN: ${{ (github.event_name == 'schedule' && vars.CRASHOPS_LIVE != 'true') || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -84,6 +88,15 @@ jobs:
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - name: Move Google credentials out of the workspace
+        run: |
+          creds="$RUNNER_TEMP/gcp-credentials/credentials.json"
+          mkdir -p "$(dirname "$creds")"
+          mv "$GOOGLE_APPLICATION_CREDENTIALS" "$creds"
+          chmod 600 "$creds"
+          for name in GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE GOOGLE_GHA_CREDS_PATH; do
+            echo "$name=$creds" >> "$GITHUB_ENV"
+          done
       - name: Run crashops
         env:
           PROJECT: ${{ matrix.project }}
@@ -108,3 +121,6 @@ jobs:
           path: |
             reports/
           if-no-files-found: ignore
+      - name: Remove Google credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/gcp-credentials"
