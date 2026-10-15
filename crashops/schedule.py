@@ -9,6 +9,8 @@ from .util import CrashopsError, STATE_DIR, run, which
 LABEL = "com.crashops.daily"
 PLIST = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
+# WorkingDirectory is not cosmetic: launchd starts jobs in "/", and firebase-tools refuses to run
+# at all when it cannot create firebase-debug.log in the current directory.
 TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -25,6 +27,8 @@ TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
     <key>PATH</key>
     <string>{path}</string>
   </dict>
+  <key>WorkingDirectory</key>
+  <string>{working_dir}</string>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key>
@@ -70,6 +74,7 @@ def install(hour: int = 9, minute: int = 0) -> Path:
             label=LABEL,
             executable=binary,
             path=os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            working_dir=STATE_DIR,
             hour=hour,
             minute=minute,
             log_out=STATE_DIR / "launchd.out.log",

@@ -74,8 +74,23 @@ failing fix can never contaminate a passing one.
 
 Requires Python 3.11+, `firebase-tools` 15.20+, `gh`, and an agent CLI.
 
+**On macOS, install outside `~/Documents`, `~/Desktop` and `~/Downloads` — and
+register repositories that live outside them too.** Those three directories are
+TCC-protected. A launchd job does not inherit the access your terminal has, so a
+scheduled run dies before a single line of crashops executes: Python cannot read
+`.venv/pyvenv.cfg` and aborts with `PermissionError: Operation not permitted`.
+Nothing reaches the logs except that traceback, and `crashops doctor` keeps
+passing from your shell, which makes the failure look like a scheduling problem
+when it is a permissions one.
+
+Granting Full Disk Access to the interpreter is not a dependable way out: a
+virtualenv's `python3` is ad-hoc, linker-signed (`TeamIdentifier=not set`), and
+TCC does not reliably persist grants for such binaries — the entry appears in
+System Settings and the denial continues. Put the checkout somewhere unprotected
+instead.
+
 ```bash
-git clone <this-repo> crashops && cd crashops
+git clone <this-repo> ~/crashops-app && cd ~/crashops-app
 uv tool install .
 # or
 pipx install .
@@ -136,7 +151,7 @@ model = "claude-sonnet-5"         # the model that writes the fixes
 
 [[project]]
 id               = "reverse-image-search"
-repo             = "~/Documents/reverse_image_search"
+repo             = "~/crashops-repos/reverse_image_search"
 firebase_project = "reverse-image-search-65343b"
 base_branch      = "test"          # branched from, and the pull request target
 apps = [
@@ -146,6 +161,18 @@ apps = [
 verify     = ["flutter analyze lib", "flutter test"]
 paths_hint = "Flutter app. Dart under lib/. State management is BLoC."
 ```
+
+`repo` does not have to be the checkout you work in. crashops only runs `git
+fetch` and `git worktree add` against it and does every edit in a disposable
+worktree under `~/.cache/crashops/`, so a dedicated clone serves it just as well:
+
+```bash
+git clone <remote> ~/crashops-repos/<project>
+```
+
+That is the simplest way to satisfy the macOS rule above when your own checkout
+lives in `~/Documents`, and it costs one extra `.git` — usually a fraction of a
+working tree, which is mostly build output.
 
 ## Adding more projects
 
@@ -241,6 +268,37 @@ crashops schedule status
 ```
 
 On Linux, add the crontab line `crashops schedule install` prints for you.
+
+On macOS this writes `~/Library/LaunchAgents/com.crashops.daily.plist`. Two keys
+in it are load-bearing, and both are generated for you — they are written down
+here because a hand-rolled plist that omits them fails in ways the logs describe
+badly.
+
+- **`EnvironmentVariables:PATH`** is captured from the shell you ran `schedule
+  install` in. launchd otherwise hands the job `/usr/bin:/bin:/usr/sbin:/sbin`,
+  which has no `firebase`, no `gh`, no `flutter` and no agent CLI. Reinstall the
+  job after moving any of them.
+- **`WorkingDirectory`** points at the state directory. launchd starts jobs in
+  `/`, and `firebase-tools` refuses to start at all when it cannot create
+  `firebase-debug.log` in the current directory. It exits before running the
+  command it was given, so `doctor` reports `firebase auth — not signed in` and
+  an unreadable version while the credentials are perfectly fine.
+
+Prove the job works in its own environment rather than losing a morning finding
+out. Point it at `doctor` instead of `run`, kick it, read the log, put it back —
+this exercises the real launchd context with no side effects:
+
+```bash
+PL=~/Library/LaunchAgents/com.crashops.daily.plist
+/usr/libexec/PlistBuddy -c "Set :ProgramArguments:1 doctor" $PL
+launchctl bootout   gui/$(id -u)/com.crashops.daily
+launchctl bootstrap gui/$(id -u) $PL
+launchctl kickstart -k gui/$(id -u)/com.crashops.daily
+cat ~/.crashops/state/launchd.out.log      # expect: All checks passed.
+/usr/libexec/PlistBuddy -c "Set :ProgramArguments:1 run" $PL
+launchctl bootout   gui/$(id -u)/com.crashops.daily
+launchctl bootstrap gui/$(id -u) $PL
+```
 
 ## Commands
 
@@ -390,7 +448,7 @@ cp integrations/cursor/crashops.mdc <your-repo>/.cursor/rules/
 |---|---|
 | `<source tree>/config.toml` | The registry (gitignored; falls back to `~/.config/crashops/config.toml`) |
 | `~/crashops/reports/<project>/` | Daily Markdown reports |
-| `~/.local/state/crashops/` | Lock files, launchd logs, and the dedupe database |
+| `~/.local/state/crashops/` | Lock files, launchd logs, the dedupe database — and the scheduled job's working directory, so stray `firebase-debug.log` files land here |
 | `~/.cache/crashops/worktrees/` | Disposable worktrees |
 
 If `~/.local` is not writable on your machine, `crashops` falls back to
@@ -451,9 +509,48 @@ through defeats the point of the gate.
 concentration that triggered it. Lower `device_concentration`, or use
 `crashops forget <project>` after fixing the underlying data.
 
-**Nothing happened at 09:00.** `crashops schedule status`, then read
-`~/.local/state/crashops/launchd.err.log`. launchd does not wake a sleeping Mac;
-it runs the job shortly after the machine wakes.
+**Nothing happened at 09:00.** Separate "it never fired" from "it fired and
+died" before anything else — they look identical from the outside and have
+nothing in common:
+
+```bash
+launchctl print gui/$(id -u)/com.crashops.daily | grep -E "runs|last exit code"
+```
+
+`runs = 0` means it never fired: the job is not loaded, or the Mac was asleep or
+off. launchd does not wake a sleeping Mac; a missed 09:00 runs shortly after it
+wakes, or at the next login if it was shut down. Sleep delays a run, it does not
+cancel one, so it is rarely the real answer.
+
+`runs = N` with a non-zero exit code means it fired and failed, and the reason is
+in `~/.local/state/crashops/launchd.err.log` (or `~/.crashops/state/` when
+`~/.local` is not writable). Two failures produce no crashops output at all,
+because the process dies before crashops starts:
+
+- `PermissionError: Operation not permitted: …/.venv/pyvenv.cfg` — the install
+  sits in a TCC-protected directory. See *Install*; move it, do not chase Full
+  Disk Access.
+- `Unable to obtain permissions for firebase-debug.log` — the plist has no
+  writable `WorkingDirectory`. Reinstall the job with `crashops schedule
+  install`.
+
+Because `doctor` passes from your shell in both cases, do not trust it until you
+have run it from the job's own environment — the recipe sits next to `crashops
+schedule install` above.
+
+**Every issue is skipped as noise.** `min_events` counts events inside
+`lookback_hours`, so on a low-volume app a 24-hour window can leave nothing above
+the floor, every day. Compare the windows before lowering the floor:
+`crashops run --since 168 --dry-run`. Prefer widening the window to dropping
+`min_events` — a wider window surfaces issues that *recur*, while a lower floor
+just admits one-off noise. Re-triage of the same issue is not a concern: a
+decision is remembered per `(issue, version)` pair.
+
+**An issue with many events but one user keeps being skipped or classified
+device-specific.** That is working as intended — one person retrying a broken
+install produces double-digit event counts and no generalisable root cause.
+`min_events` deliberately counts events, not users, so read the user column in
+the report before overriding anything.
 
 ## Licence
 
