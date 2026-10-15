@@ -168,6 +168,26 @@ class DeviceClassifier(unittest.TestCase):
         config = make_config(min_events=2, issue_min_users=5)
         return triage.classify([issue], config, make_project(), identifiers, set())[0]
 
+    def test_below_the_issue_floor_nothing_is_filed_and_the_report_says_why(self):
+        issue = make_issue(events=6, users=1)
+        verdict = self._classify(issue, ["com.demo.app"])
+        self.assertEqual(verdict.bucket, triage.BELOW_FLOOR)
+        self.assertIn("issue_floor_users of 2", verdict.reason)
+        self.assertFalse(github_issues.should_file(verdict, 5))
+        two_users = self._classify(make_issue(events=6, users=2), ["com.demo.app"])
+        self.assertEqual(two_users.bucket, triage.CANDIDATE)
+        with tempfile.TemporaryDirectory() as directory:
+            original = report.REPORT_DIR
+            report.REPORT_DIR = Path(directory)
+            try:
+                summary = runner.pr.RunSummary(make_project(), TODAY, "", 24, "claude", [verdict])
+                written = report.write(summary, "", []).read_text(encoding="utf-8")
+            finally:
+                report.REPORT_DIR = original
+        self.assertIn("## Skipped", written)
+        self.assertIn("Too few users to file: 1 impacted user(s) is below the issue_floor_users of 2", written)
+        self.assertNotIn("Investigated", written)
+
     def test_one_user_on_one_device_is_a_candidate_not_device_specific(self):
         issue = make_issue(
             events=2,
@@ -176,7 +196,8 @@ class DeviceClassifier(unittest.TestCase):
             operating_systems=[Distribution("Android (12)", 2, 1.0)],
             samples=[{"exceptions": "x\nat android.os.Looper.loop (Looper.java:1)"}],
         )
-        verdict = self._classify(issue, ["com.demo.app"])
+        config = make_config(min_events=2, issue_min_users=5, issue_floor_users=1)
+        verdict = triage.classify([issue], config, make_project(), ["com.demo.app"], set())[0]
         self.assertEqual(verdict.bucket, triage.CANDIDATE)
         self.assertIn("issue_min_users", verdict.reason)
 

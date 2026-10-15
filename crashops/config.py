@@ -84,6 +84,7 @@ class Defaults:
     min_events: int = 5
     device_concentration: float = 0.80
     issue_min_users: int = 5
+    issue_floor_users: int = 2
     max_files_changed: int = 2
     max_lines_changed: int = 40
     agent_timeout_seconds: int = 1800
@@ -248,6 +249,8 @@ def _defaults(raw: dict, path: Path) -> Defaults:
         raise CrashopsError("defaults.device_concentration must be between 0 and 1")
     if defaults.max_issues < 1:
         raise CrashopsError("defaults.max_issues must be at least 1")
+    if defaults.issue_floor_users < 1:
+        raise CrashopsError("defaults.issue_floor_users must be at least 1")
     if defaults.issue_min_users < 1:
         raise CrashopsError("defaults.issue_min_users must be at least 1")
     return defaults

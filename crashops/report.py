@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .pr import DECISION_LABEL, RunSummary, render_body
-from .triage import KNOWN, NOISE
+from .triage import BELOW_FLOOR, KNOWN, NOISE
 from .util import REPORT_DIR
 
 
@@ -65,7 +65,7 @@ def write(
     lines.append(render_body(summary))
 
     skipped = [
-        verdict for verdict in summary.verdicts if verdict.bucket in (NOISE, KNOWN)
+        verdict for verdict in summary.verdicts if verdict.bucket in (NOISE, KNOWN, BELOW_FLOOR)
     ]
     if skipped:
         lines.append("")

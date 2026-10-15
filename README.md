@@ -40,6 +40,9 @@ first kind, and refuses to ship a fix it cannot prove is safe.
 
 **Noise** — fewer than `min_events` events. Skipped.
 
+**Too few users** — fewer than `issue_floor_users` (default 2) impacted users.
+Not filed and not analysed; listed under *Skipped* in the report.
+
 **Device/OS-specific** — at least 80% of events come from one device model or
 one OS build, **and** at least `issue_min_users` (default 5) users are affected,
 **and** no stack frame belongs to your app. With one or two users every

@@ -9,6 +9,7 @@ lookback_hours       = 24
 max_issues           = 5          # candidate issues handed to the agent, per project, per run
 min_events           = 5          # issues below this event count are treated as noise
 device_concentration = 0.80       # single OS/device share that marks an issue device-specific
+issue_floor_users    = 2          # no GitHub issue at all below this many impacted users
 issue_min_users      = 5          # below this many users an issue is never device-specific, and a
                                   # device-specific issue gets no GitHub issue
 max_files_changed    = 2          # fix gate: a larger diff is rejected

@@ -12,6 +12,7 @@ from .util import debug
 
 NOISE = "noise"
 KNOWN = "known"
+BELOW_FLOOR = "below_floor"
 DEVICE_SPECIFIC = "device_specific"
 CANDIDATE = "candidate"
 
@@ -173,6 +174,7 @@ def classify(
 ) -> list[Verdict]:
     min_events = config.limit_events(project)
     min_users = config.defaults.issue_min_users
+    floor_users = config.defaults.issue_floor_users
     threshold = config.defaults.device_concentration
     verdicts: list[Verdict] = []
 
@@ -180,6 +182,16 @@ def classify(
         if issue.events < min_events:
             verdicts.append(
                 Verdict(issue, NOISE, f"{issue.events} events is below the min_events threshold of {min_events}")
+            )
+            continue
+
+        if issue.users < floor_users:
+            verdicts.append(
+                Verdict(
+                    issue,
+                    BELOW_FLOOR,
+                    f"{issue.users} impacted user(s) is below the issue_floor_users of {floor_users}",
+                )
             )
             continue
 
