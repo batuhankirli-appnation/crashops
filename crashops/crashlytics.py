@@ -231,6 +231,37 @@ def enrich(client: CrashlyticsClient, issue: Issue, start: str, end: str) -> Non
         debug(f"list_events {issue.id}: {error}")
 
 
+def load_issue(
+    client: CrashlyticsClient, app: AppRef, issue_id: str, start: str, end: str
+) -> Issue:
+    detail = client.issue_detail(app, issue_id)
+    error_type = str(detail.get("errorType") or "FATAL")
+    scoped = {
+        "intervalStartTime": start,
+        "intervalEndTime": end,
+        "issueId": issue_id,
+        "issueErrorTypes": [error_type],
+    }
+    issue = None
+    for group in client.report(app, REPORT_TOP_ISSUES, scoped, page_size=1):
+        candidate = _issue_from_group(group, app, error_type)
+        if candidate and candidate.id == issue_id:
+            issue = candidate
+            break
+    if issue is None:
+        issue = Issue(
+            id=issue_id,
+            title=str(detail.get("title") or "(untitled issue)"),
+            subtitle=str(detail.get("subtitle") or ""),
+            error_type=error_type,
+            events=0,
+            users=0,
+            app=app,
+        )
+    enrich(client, issue, start, end)
+    return issue
+
+
 def _distribution(
     client: CrashlyticsClient,
     issue: Issue,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from dataclasses import dataclass
@@ -88,6 +89,10 @@ def _firebase() -> list[Check]:
     else:
         checks.append(Check(OK, "firebase-tools", ".".join(str(part) for part in version)))
 
+    credentials = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "")
+    if credentials and Path(credentials).exists():
+        checks.append(Check(OK, "firebase auth", "application default credentials"))
+        return checks
     accounts = run([binary, "login:list"], timeout=120)
     if not accounts.ok or "No authorized accounts" in accounts.output:
         checks.append(Check(FAIL, "firebase auth", "not signed in", "firebase login"))
@@ -136,29 +141,53 @@ def _agent_remedy(name: str) -> str:
 
 def _project(cfg: config_module.Config, project: config_module.Project) -> list[Check]:
     label = f"project {project.id}"
-    checks: list[Check] = []
+    source = _remote_source(project, label) if project.remote else _local_source(project, label)
+    if any(check.level == FAIL for check in source):
+        return source
+    return source + _project_agent_and_verify(cfg, project, label)
 
+
+def _remote_source(project: config_module.Project, label: str) -> list[Check]:
+    branch = run(
+        ["gh", "api", f"repos/{project.github_repo}/branches/{project.base_branch}", "--jq", ".name"],
+        timeout=120,
+    )
+    if not branch.ok:
+        return [
+            Check(
+                FAIL,
+                label,
+                f"cannot read branch '{project.base_branch}' of {project.github_repo}",
+                "check the token's repository access, or fix base_branch in the registry",
+            )
+        ]
+    return [Check(OK, label, f"{project.github_repo} → {project.base_branch}")]
+
+
+def _local_source(project: config_module.Project, label: str) -> list[Check]:
     if not (project.repo / ".git").exists():
-        checks.append(Check(FAIL, label, f"{project.repo} is not a git repository"))
-        return checks
-
+        return [Check(FAIL, label, f"{project.repo} is not a git repository")]
     remote = run(
         ["git", "ls-remote", "--exit-code", "--heads", "origin", project.base_branch],
         cwd=project.repo,
         timeout=120,
     )
     if not remote.ok:
-        checks.append(
+        return [
             Check(
                 FAIL,
                 label,
                 f"base branch 'origin/{project.base_branch}' does not exist",
                 f"git push origin HEAD:{project.base_branch}   (or fix base_branch in the registry)",
             )
-        )
-    else:
-        checks.append(Check(OK, label, f"{project.repo} → origin/{project.base_branch}"))
+        ]
+    return [Check(OK, label, f"{project.repo} → origin/{project.base_branch}")]
 
+
+def _project_agent_and_verify(
+    cfg: config_module.Config, project: config_module.Project, label: str
+) -> list[Check]:
+    checks: list[Check] = []
     try:
         resolved = cfg.resolve_agent(project)
         checks.append(

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
-from . import config as config_module, doctor, report, run as runner, schedule, state
+from . import config as config_module, doctor, fix, report, run as runner, schedule, state, workspace
 from .util import CrashopsError, config_file, ensure_dirs, log, set_verbose, today_stamp
 
 
@@ -50,6 +51,21 @@ def _parser() -> argparse.ArgumentParser:
     execute.add_argument("--agent", default=None, help="override the configured agent for this run")
     execute.add_argument("--model", default=None, help="override the model for this run")
     execute.set_defaults(handler=_run)
+
+    repair = sub.add_parser("fix", help="attempt fixes for issues labelled crashops:fix")
+    repair.add_argument("--project", action="append", default=[], help="limit to a project id")
+    repair.add_argument("--dry-run", action="store_true", help="push, open and comment nothing")
+    repair.add_argument("--keep-worktree", action="store_true", help="leave the worktree for inspection")
+    repair.add_argument("--agent", default=None, help="override the configured agent for this run")
+    repair.add_argument("--model", default=None, help="override the model for this run")
+    repair.set_defaults(handler=_fix)
+
+    listing = sub.add_parser("projects", help="print the registered project ids as JSON")
+    listing.set_defaults(handler=_projects)
+
+    flutter = sub.add_parser("flutter-version", help="print the Flutter version a project pins, if any")
+    flutter.add_argument("--project", required=True)
+    flutter.set_defaults(handler=_flutter_version)
 
     show = sub.add_parser("report", help="print a past report")
     show.add_argument("--project", default=None)
@@ -118,6 +134,37 @@ def _run(args: argparse.Namespace) -> int:
         suffix = f" → {outcome.pr_url}" if outcome.pr_url else ""
         log(f"✓ {outcome.project_id}: {outcome.summary.headline()}{suffix}")
     return 1 if failed else 0
+
+
+def _fix(args: argparse.Namespace) -> int:
+    ensure_dirs()
+    config = config_module.load(args.config)
+    blocking = [check for check in doctor.diagnose(args.config) if check.level == doctor.FAIL]
+    if blocking:
+        log("✗ cannot run — unresolved prerequisites:")
+        print(doctor.render(blocking))
+        return 1
+    config.override_agent(args.agent, args.model)
+    options = runner.Options(dry_run=args.dry_run, keep_worktree=args.keep_worktree)
+    outcomes = fix.run_fixes(config, options, only=args.project or None)
+    log("")
+    for outcome in outcomes:
+        mark = "✓" if outcome.result == "fixed" else "·" if outcome.result == "rejected" else "✗"
+        target = f" #{outcome.number}" if outcome.number else ""
+        log(f"{mark} {outcome.project_id}{target}: {outcome.result} {outcome.detail}".rstrip())
+    return 1 if any(outcome.result == "error" for outcome in outcomes) else 0
+
+
+def _projects(args: argparse.Namespace) -> int:
+    config = config_module.load(args.config)
+    print(json.dumps([project.id for project in config.projects]))
+    return 0
+
+
+def _flutter_version(args: argparse.Namespace) -> int:
+    config = config_module.load(args.config)
+    print(workspace.flutter_version(config.project(args.project)))
+    return 0
 
 
 def _report(args: argparse.Namespace) -> int:

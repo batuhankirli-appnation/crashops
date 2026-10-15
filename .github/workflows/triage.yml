@@ -1,0 +1,110 @@
+name: triage
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the issues that would be filed; write nothing"
+        type: boolean
+        default: true
+      project:
+        description: "Limit to one project id (empty = all)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  CRASHOPS_CONFIG: crashops.toml
+  FIREBASE_TOOLS_VERSION: "15.34.0"
+  CLAUDE_CODE_VERSION: "2.1.300"
+
+jobs:
+  projects:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.list.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install .
+      - id: list
+        env:
+          ONLY: ${{ inputs.project }}
+        run: |
+          if [ -n "$ONLY" ]; then
+            ids=$(python -c 'import json, sys; print(json.dumps([sys.argv[1]]))' "$ONLY")
+          else
+            ids=$(crashops projects)
+          fi
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+
+  triage:
+    needs: projects
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.projects.outputs.ids) }}
+    concurrency:
+      group: crashops-${{ matrix.project }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.CRASHOPS_GH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CRASHOPS_REPORT_DIR: ${{ github.workspace }}/reports
+      DRY_RUN: ${{ (github.event_name == 'schedule' && vars.CRASHOPS_LIVE != 'true') || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install crashops, firebase-tools and Claude Code
+        run: |
+          pip install .
+          npm i -g "firebase-tools@${FIREBASE_TOOLS_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      - name: Google auth (workload identity federation)
+        if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - name: Google auth (service account key)
+        if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER == ''
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - name: Run crashops
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          args=(run --project "$PROJECT")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          echo "dry run: $DRY_RUN"
+          crashops "${args[@]}" | tee "$RUNNER_TEMP/crashops-stdout.md"
+      - name: Job summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          for report in "$CRASHOPS_REPORT_DIR"/*/*.md; do cat "$report" >> "$GITHUB_STEP_SUMMARY"; done
+          if [ "$DRY_RUN" = "true" ] && [ -s "$RUNNER_TEMP/crashops-stdout.md" ]; then
+            { echo; echo "## Dry-run output"; echo; echo '````'; cat "$RUNNER_TEMP/crashops-stdout.md"; echo '````'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crashops-report-${{ matrix.project }}
+          path: |
+            reports/
+          if-no-files-found: ignore

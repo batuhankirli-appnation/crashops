@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agent, crashlytics, pr, report, state, triage, vcs, verify
+from . import agent, crashlytics, pr, report, state, triage, vcs, verify, workspace
 from . import issues as github_issues
 from .config import Config, Project
 from .crashlytics import CrashlyticsClient
@@ -44,7 +44,8 @@ def run_all(config: Config, options: Options, only: list[str] | None = None) -> 
     outcomes: list[ProjectOutcome] = []
     for project in targets:
         try:
-            outcomes.append(run_project(config, project, options))
+            with workspace.checkout(project):
+                outcomes.append(run_project(config, project, options))
         except CrashopsError as error:
             log(f"✗ {project.id}: {error}")
             outcomes.append(ProjectOutcome(project.id, None, "", None, [str(error)]))
