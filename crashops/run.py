@@ -208,9 +208,6 @@ def _analyse(
     safe_point = worktree.head()
     scratch = agent.scratch_dir(worktree.path)
     bundle_path = scratch / f"{issue.id}-evidence.json"
-    result_path = scratch / f"{issue.id}-triage.json"
-    result_path.unlink(missing_ok=True)
-
     bundle_path.write_text(
         json.dumps(triage.evidence_bundle(verdict, project), indent=2, default=str),
         encoding="utf-8",
@@ -218,18 +215,23 @@ def _analyse(
 
     log(f"  · analysing {issue.error_type} {issue.title[:60]} ({issue.events} events)")
     prompt = agent.render_prompt(
-        issue, bundle_path, result_path, config, project, template=agent.ANALYSIS_PROMPT
+        issue, bundle_path, None, config, project, template=agent.ANALYSIS_PROMPT
     )
-    completed = agent.invoke(
-        resolved_agent, prompt, worktree.path, timeout=config.defaults.agent_timeout_seconds
-    )
-
-    if worktree.head() != safe_point or not worktree.is_clean():
-        errors.append(f"{issue.id}: the agent changed the repository in an analysis-only run")
-        log("    ! the agent changed the repository; the change was discarded")
+    try:
+        completed = agent.invoke(
+            resolved_agent,
+            prompt,
+            worktree.path,
+            timeout=config.defaults.agent_timeout_seconds,
+            analysis=True,
+        )
+    finally:
+        if worktree.head() != safe_point or not worktree.is_clean():
+            errors.append(f"{issue.id}: the agent changed the repository in an analysis-only run")
+            log("    ! the agent changed the repository; the change was discarded")
         worktree.reset_to(safe_point)
 
-    if not completed.ok and not result_path.exists():
+    if not completed.ok:
         tail = " ".join(completed.output.splitlines()[-3:]).strip()
         verdict.rejected_by_gate = (
             f"the agent exited {completed.code}" + (f" — {truncate(tail, 300)}" if tail else "")
@@ -239,7 +241,7 @@ def _analyse(
         return
 
     try:
-        answer = agent.read_verdict(result_path)
+        answer = agent.verdict_from_reply(completed.stdout)
     except CrashopsError as error:
         verdict.rejected_by_gate = str(error)
         errors.append(f"{issue.id}: {error}")

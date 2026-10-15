@@ -33,10 +33,13 @@ model = "claude-sonnet-5"
 
 # A custom adapter. {prompt} is replaced with the rendered prompt text,
 # {prompt_file} with a path to it. model_args is appended only when a model is
-# resolved for the run, so a dangling flag is never passed.
+# resolved for the run, so a dangling flag is never passed. analysis_command is
+# the same CLI in a read-only or plan mode; the daily run uses only that, and
+# refuses an adapter that has none.
 #
 # [agent.my-agent]
-# command    = ["my-agent", "--non-interactive", "--file", "{prompt_file}"]
+# command          = ["my-agent", "--non-interactive", "--file", "{prompt_file}"]
+# analysis_command = ["my-agent", "--read-only", "--file", "{prompt_file}"]
 # model_args = ["--model", "{model}"]
 # model      = "my-default-model"
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ SCRATCH = ".crashops"
 VALID_CLASSIFICATIONS = {"fixed", "investigated"}
 VALID_CONFIDENCE = {"high", "medium", "low"}
 FIX_PROMPT = "analyse_and_fix.md"
+_JSON_BLOCK = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
 ANALYSIS_PROMPT = "analyse_only.md"
 
 
@@ -33,7 +35,7 @@ def prompt_template(name: str = FIX_PROMPT) -> str:
 def render_prompt(
     issue: Issue,
     bundle_path: Path,
-    result_path: Path,
+    result_path: Path | None,
     config: Config,
     project: Project,
     template: str = FIX_PROMPT,
@@ -63,7 +65,7 @@ def render_prompt(
         "operating_systems": _distribution_line(issue.operating_systems),
         "devices": _distribution_line(issue.devices),
         "bundle_path": str(bundle_path),
-        "result_path": str(result_path),
+        "result_path": str(result_path) if result_path else "",
         "paths_hint_section": hint,
         "max_files": str(config.defaults.max_files_changed),
         "max_lines": str(config.defaults.max_lines_changed),
@@ -87,7 +89,9 @@ def scratch_dir(worktree_path: Path) -> Path:
     return path
 
 
-def invoke(agent: Agent, prompt: str, worktree_path: Path, timeout: int) -> CommandResult:
+def invoke(
+    agent: Agent, prompt: str, worktree_path: Path, timeout: int, analysis: bool = False
+) -> CommandResult:
     scratch = scratch_dir(worktree_path)
     prompt_file = scratch / "prompt.md"
     prompt_file.write_text(prompt, encoding="utf-8")
@@ -97,15 +101,36 @@ def invoke(agent: Agent, prompt: str, worktree_path: Path, timeout: int) -> Comm
             f"agent binary '{agent.binary}' is not on PATH. "
             "Install it, or point defaults.agent at a different adapter."
         )
-    return run(agent.argv(prompt, prompt_file), cwd=worktree_path, timeout=timeout, stdin_text="")
+    return run(
+        agent.argv(prompt, prompt_file, analysis=analysis),
+        cwd=worktree_path,
+        timeout=timeout,
+        stdin_text="",
+    )
 
 
 def read_verdict(result_path: Path) -> AgentVerdict:
     if not result_path.exists():
         raise CrashopsError(f"the agent did not write {result_path.name}")
-    raw = result_path.read_text(encoding="utf-8").strip()
-    payload = _parse(raw)
+    return verdict_from_payload(_parse(result_path.read_text(encoding="utf-8").strip()))
 
+
+def verdict_from_reply(reply: str) -> AgentVerdict:
+    blocks = _JSON_BLOCK.findall(reply)
+    if blocks:
+        try:
+            payload = json.loads(blocks[-1])
+        except json.JSONDecodeError as error:
+            raise CrashopsError(f"the agent's verdict block is not valid JSON: {error}") from error
+        if not isinstance(payload, dict):
+            raise CrashopsError("the agent's verdict block is not a JSON object")
+        return verdict_from_payload(payload)
+    if not reply.strip():
+        raise CrashopsError("the agent replied with nothing")
+    return verdict_from_payload(_parse(reply.strip()))
+
+
+def verdict_from_payload(payload: dict[str, Any]) -> AgentVerdict:
     classification = str(payload.get("classification", "")).strip().lower()
     if classification not in VALID_CLASSIFICATIONS:
         raise CrashopsError(

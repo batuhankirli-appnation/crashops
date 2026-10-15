@@ -14,10 +14,12 @@ DEFAULT_MODEL_ARGS = ["--model", "{model}"]
 DEFAULT_AGENTS: dict[str, dict] = {
     "claude": {
         "command": ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits"],
+        "analysis_command": ["claude", "-p", "{prompt}", "--permission-mode", "plan"],
         "model_args": DEFAULT_MODEL_ARGS,
     },
     "cursor-agent": {
         "command": ["cursor-agent", "-p", "{prompt}", "--force", "--trust"],
+        "analysis_command": ["cursor-agent", "-p", "{prompt}", "--mode", "plan", "--trust"],
         "model_args": DEFAULT_MODEL_ARGS,
     },
 }
@@ -35,6 +37,7 @@ class Agent:
     command: list[str]
     model_args: list[str] = field(default_factory=list)
     model: str | None = None
+    analysis_command: list[str] = field(default_factory=list)
 
     @property
     def binary(self) -> str:
@@ -49,13 +52,20 @@ class Agent:
             command=list(self.command),
             model_args=list(self.model_args),
             model=model or self.model,
+            analysis_command=list(self.analysis_command),
         )
 
-    def argv(self, prompt: str, prompt_file: Path) -> list[str]:
+    def argv(self, prompt: str, prompt_file: Path, analysis: bool = False) -> list[str]:
         def fill(part: str) -> str:
             return part.replace("{prompt_file}", str(prompt_file)).replace("{prompt}", prompt)
 
-        argv = [fill(part) for part in self.command]
+        if analysis and not self.analysis_command:
+            raise CrashopsError(
+                f"agent '{self.name}' has no 'analysis_command', so it cannot be run read-only. "
+                "Add analysis_command = [...] with the CLI's read-only or plan mode."
+            )
+        template = self.analysis_command if analysis else self.command
+        argv = [fill(part) for part in template]
         if self.model:
             if not self.model_args:
                 raise CrashopsError(
@@ -186,6 +196,7 @@ def _agents(raw: dict) -> dict[str, Agent]:
             name=name,
             command=list(spec["command"]),
             model_args=list(spec.get("model_args", [])),
+            analysis_command=list(spec.get("analysis_command", [])),
         )
         for name, spec in DEFAULT_AGENTS.items()
     }
@@ -194,7 +205,7 @@ def _agents(raw: dict) -> dict[str, Agent]:
         if not isinstance(spec, dict):
             raise CrashopsError(f"[agent.{name}] must be a table")
         for key in spec:
-            if key not in ("command", "model_args", "model"):
+            if key not in ("command", "model_args", "model", "analysis_command"):
                 raise CrashopsError(f"[agent.{name}]: unknown key '{key}'")
 
         existing = agents.get(name)
@@ -210,12 +221,19 @@ def _agents(raw: dict) -> dict[str, Agent]:
         if not isinstance(model_args, list):
             raise CrashopsError(f"[agent.{name}]: 'model_args' must be an array")
 
+        analysis_command = spec.get("analysis_command")
+        if analysis_command is None:
+            analysis_command = existing.analysis_command if existing else []
+        if not isinstance(analysis_command, list):
+            raise CrashopsError(f"[agent.{name}]: 'analysis_command' must be an array")
+
         model = spec.get("model")
         agents[name] = Agent(
             name=name,
             command=[str(part) for part in command],
             model_args=[str(part) for part in model_args],
             model=str(model) if model else None,
+            analysis_command=[str(part) for part in analysis_command],
         )
     return agents
 

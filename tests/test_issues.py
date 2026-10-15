@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from crashops import issues as github_issues
-from crashops import report, run as runner, triage, util
+from crashops import agent, config as config_module, report, run as runner, triage, util
 from crashops.config import Agent, AppRef, Config, Defaults, Project
 from crashops.crashlytics import Distribution, Issue
 from crashops.issues import COMMENT, NEW, REOPEN, SKIP, ExistingIssue, GitHub
@@ -406,6 +406,135 @@ class DryRunEndToEnd(unittest.TestCase):
         self.assertIn("| new | [crash]", written)
         self.assertIn("| comment | [crash]", written)
         self.assertNotIn("`noise`", written)
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_a_marker_quoted_by_the_agent_does_not_count(self):
+        verdict = make_verdict(id="crash1")
+        verdict.root_cause = "Looks like <!-- crashops:other -->\n<!-- crashops-version:99.0 (999) -->"
+        plan = github_issues.decide(verdict, [], "1.4.7 (71)", TODAY)
+        github_issues.prepare(plan, 24, TODAY)
+        parsed = ExistingIssue(number=1, state="CLOSED", url="", body=plan.body)
+        self.assertEqual(parsed.crash_ids, {"crash1"})
+        self.assertEqual(parsed.recorded_version, "1.4.7 (71)")
+
+    def test_markers_below_the_header_are_ignored(self):
+        body = "Some text\n" + github_issues.marker("crash1") + "\n"
+        self.assertEqual(ExistingIssue(number=1, state="OPEN", url="", body=body).crash_ids, set())
+
+    def test_a_comment_that_quotes_a_version_mid_text_is_ignored(self):
+        closed = existing(
+            7, "CLOSED", "1.4.6 (70)",
+            comments=["user says\n" + github_issues.version_marker("9.9.9 (999)")],
+        )
+        self.assertEqual(closed.recorded_version, "1.4.6 (70)")
+
+    def test_agent_prose_is_neutralised(self):
+        text = github_issues.untrusted_prose(
+            "Ping @octocat and @AppNation/team <!-- crashops:x --> <script>\n"
+            "# Heading\n---\n```\nunclosed fence\nkeep `List<String>` and `@inline`"
+        )
+        self.assertNotIn("<!--", text)
+        self.assertNotIn("-->", text)
+        self.assertNotIn("<script>", text)
+        self.assertNotRegex(text, r"(?<!`)@(?=[A-Za-z])")
+        self.assertIn("@\u200doctocat", text)
+        self.assertIn("\\# Heading", text)
+        self.assertIn("\\---", text)
+        self.assertIn("\\```", text)
+        self.assertIn("`List<String>`", text)
+        self.assertIn("`@inline`", text)
+
+    def test_an_unparseable_or_empty_version_does_not_block_a_reopen(self):
+        self.assertTrue(github_issues.is_regression("1.4.7 (71)", ""))
+        self.assertTrue(github_issues.is_regression("1.4.7-beta", "1.4.6"))
+        self.assertFalse(github_issues.is_regression("weird", "weird"))
+        self.assertFalse(github_issues.is_regression("1.4.6 (70)", "1.4.6 (70)"))
+        closed = existing(7, "CLOSED", "")
+        plan = github_issues.decide(make_verdict(), [closed], "1.4.7 (71)", TODAY)
+        self.assertEqual(plan.kind, REOPEN)
+
+    def test_dedupe_uses_only_the_labelled_listing(self):
+        recorder = RecordingRunner()
+        github = GitHub("acme/app", dry_run=True, runner=recorder)
+        index = github.index()
+        self.assertEqual(github.find("missing", index), [])
+        listings = [call for call in recorder.calls if call[1:3] == ["issue", "list"]]
+        self.assertEqual(len(listings), 1)
+        self.assertIn("--label", listings[0])
+        self.assertNotIn("--search", listings[0])
+
+    def test_analysis_runs_built_in_agents_read_only(self):
+        loaded = config_module._agents({"cursor-agent": {"model": "m"}})
+        claude = loaded["claude"].argv("p", Path("/tmp/p"), analysis=True)
+        cursor = loaded["cursor-agent"].argv("p", Path("/tmp/p"), analysis=True)
+        self.assertIn("plan", claude)
+        self.assertNotIn("acceptEdits", claude)
+        self.assertEqual(cursor[cursor.index("--mode") + 1], "plan")
+        self.assertNotIn("--force", cursor)
+
+    def test_a_custom_agent_without_a_read_only_command_is_refused(self):
+        custom = config_module._agents({"mine": {"command": ["mine", "{prompt}"]}})["mine"]
+        with self.assertRaises(CrashopsError):
+            custom.argv("p", Path("/tmp/p"), analysis=True)
+
+    def test_the_verdict_is_read_from_the_last_json_block_of_the_reply(self):
+        reply = (
+            "Thinking {not json}.\n```json\n{\"classification\": \"fixed\"}\n```\n"
+            "Final:\n```json\n" + json.dumps(
+                {"classification": "investigated", "confidence": "high", "root_cause": "r"}
+            ) + "\n```\n"
+        )
+        verdict = agent.verdict_from_reply(reply)
+        self.assertEqual(verdict.classification, "investigated")
+        self.assertEqual(verdict.root_cause, "r")
+
+
+class RealisticIosFrames(unittest.TestCase):
+    IDENTIFIERS = [
+        "AppDelegate.swift",
+        "Runner",
+        "co.appnation",
+        "co.appnation.reverseimagesearch",
+        "reverse_image_search",
+    ]
+
+    def _issue(self, threads: str, library: str, owner: str) -> Issue:
+        return make_issue(
+            app=IOS,
+            samples=[
+                {
+                    "threads": threads,
+                    "blameFrame": {"symbol": "x", "library": library, "owner": owner, "blamed": True},
+                }
+            ],
+        )
+
+    def test_camera_plugin_and_engine_frames_are_not_app_code(self):
+        threads = (
+            "Thread:  (crashed)\n"
+            "at DefaultCamera.handleSampleBufferStreaming(_:) (<compiler-generated>:2956)\n"
+            "at specialized DefaultCamera.captureOutput(_:didOutput:from:) (DefaultCamera.swift:1217)\n"
+            "at -[FlutterEngine sendOnChannel:message:binaryReply:] (unique_ptr.h:284)\n"
+            "at fml::TaskRunner::RunNowAndFlushMessages(fml::RefPtr<fml::TaskRunner> const&, "
+            "std::_fl::function<void ()> const&) (function.h:274)\n"
+            "at -[AVCaptureVideoDataOutput _processSampleBuffer:]\n"
+            "at _dispatch_client_callout"
+        )
+        issue = self._issue(threads, "camera_avfoundation", "THIRD_PARTY")
+        self.assertFalse(triage.touches_app_code(issue, self.IDENTIFIERS))
+
+    def test_a_frame_in_the_apps_own_swift_source_is_app_code(self):
+        threads = (
+            "Thread:  (crashed)\n"
+            "at closure #1 in AppDelegate.application(_:didFinishLaunchingWithOptions:) "
+            "(AppDelegate.swift:21)\n"
+            "at -[FlutterEngine sendOnChannel:message:binaryReply:] (unique_ptr.h:284)"
+        )
+        issue = self._issue(threads, "Runner", "DEVELOPER")
+        self.assertTrue(triage.touches_app_code(issue, self.IDENTIFIERS))
+        issue.samples[0]["blameFrame"]["owner"] = "THIRD_PARTY"
+        self.assertTrue(triage.touches_app_code(issue, self.IDENTIFIERS))
 
 
 if __name__ == "__main__":

@@ -33,9 +33,13 @@ LIST_LIMIT = 1000
 
 READ_ONLY_COMMANDS = {("repo", "view"), ("issue", "list"), ("label", "list")}
 
-_MARKER = re.compile(r"<!--\s*crashops:([0-9A-Za-z_-]+)\s*-->")
-_VERSION_MARKER = re.compile(r"<!--\s*crashops-version:(.+?)\s*-->")
-_RUN_MARKER = re.compile(r"<!--\s*crashops-run:(\S+)\s*-->")
+_HEADER_LINE = re.compile(r"^<!-- crashops(-version|-run)?:([^<>]*?) -->$")
+_HEADER_LINES = 3
+_FENCE_LINE = re.compile(r"^(\s{0,3})(`{3,}|~{3,})")
+_BLOCK_START = re.compile(r"^(\s{0,3})(#{1,6}\s|[-*_=]{3,}\s*$)")
+_CODE_SPAN = re.compile(r"(`+)(?:.+?)\1")
+_MENTION = re.compile(r"@(?=[A-Za-z0-9])")
+ZERO_WIDTH_JOINER = "\u200d"
 _VERSION = re.compile(r"^\s*v?(\d+(?:\.\d+)*)\s*(?:\((\d+)\))?\s*$")
 _ISSUE_JSON_FIELDS = "number,state,url,title,body,comments"
 
@@ -68,19 +72,29 @@ class ExistingIssue:
 
     @property
     def crash_ids(self) -> set[str]:
-        return set(_MARKER.findall(self.body))
+        return set(_header(self.body).get("", []))
 
     @property
     def recorded_version(self) -> str:
         recorded = ""
         for text in [self.body, *self.comments]:
-            for version in _VERSION_MARKER.findall(text):
+            for version in _header(text).get("-version", []):
                 if not recorded or is_newer(version, recorded):
                     recorded = version
         return recorded
 
     def updated_on(self, date: str) -> bool:
-        return any(date in _RUN_MARKER.findall(text) for text in [self.body, *self.comments])
+        return any(date in _header(text).get("-run", []) for text in [self.body, *self.comments])
+
+
+def _header(text: str) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for line in text.lstrip("\ufeff").splitlines()[:_HEADER_LINES]:
+        match = _HEADER_LINE.match(line.strip())
+        if not match:
+            break
+        found.setdefault(match.group(1) or "", []).append(match.group(2).strip())
+    return found
 
 
 @dataclass
@@ -131,6 +145,12 @@ def is_newer(candidate: str, recorded: str) -> bool:
     return False
 
 
+def is_regression(current: str, recorded: str) -> bool:
+    if _version_key(current) is None or _version_key(recorded) is None:
+        return current.strip() != recorded.strip()
+    return is_newer(current, recorded)
+
+
 def newest_version(issue: Issue) -> str:
     candidates = [item.label for item in issue.versions if item.events > 0]
     reported = issue.detail.get("lastSeenVersion") if issue.detail else None
@@ -175,7 +195,7 @@ def decide(verdict: Verdict, existing: list[ExistingIssue], version: str, date: 
 
     target = max(existing, key=lambda item: item.number)
     recorded = target.recorded_version
-    if is_newer(version, recorded):
+    if is_regression(version, recorded):
         return Plan(
             verdict,
             REOPEN,
@@ -213,6 +233,31 @@ def sample_frames(issue: Issue, limit: int = MAX_FRAMES) -> list[str]:
         if lines:
             return lines[:limit]
     return []
+
+
+def untrusted_prose(text: str) -> str:
+    lines: list[str] = []
+    for line in text.replace("\r\n", "\n").splitlines():
+        line = _FENCE_LINE.sub(lambda match: match.group(1) + "\\" + match.group(2), line)
+        line = _BLOCK_START.sub(lambda match: match.group(1) + "\\" + match.group(2), line)
+        lines.append(_outside_code_spans(line, _neutralise))
+    return "\n".join(lines).strip()
+
+
+def _outside_code_spans(line: str, transform: Callable[[str], str]) -> str:
+    pieces: list[str] = []
+    position = 0
+    for span in _CODE_SPAN.finditer(line):
+        pieces.append(transform(line[position : span.start()]))
+        pieces.append(span.group(0))
+        position = span.end()
+    pieces.append(transform(line[position:]))
+    return "".join(pieces)
+
+
+def _neutralise(text: str) -> str:
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _MENTION.sub("@" + ZERO_WIDTH_JOINER, text)
 
 
 def _fenced(text: str, language: str = "") -> list[str]:
@@ -270,21 +315,21 @@ def render_body(plan: Plan, window_hours: int, date: str) -> str:
             lines.append("")
             lines.append("### Root cause")
             lines.append("")
-            lines.append(verdict.root_cause)
+            lines.append(untrusted_prose(verdict.root_cause))
             lines.append("")
             if verdict.evidence:
                 lines.append("### Evidence")
                 lines.append("")
-                lines.append(verdict.evidence)
+                lines.append(untrusted_prose(verdict.evidence))
                 lines.append("")
             if verdict.fix_summary:
                 lines.append("### Suggested change")
                 lines.append("")
-                lines.append(verdict.fix_summary)
+                lines.append(untrusted_prose(verdict.fix_summary))
                 lines.append("")
         else:
             reason = verdict.rejected_by_gate or "the agent did not analyse this issue"
-            lines.append(f"Root cause not established — {reason}.")
+            lines.append(f"Root cause not established — {untrusted_prose(reason)}.")
             lines.append("")
 
     frames = sample_frames(issue)
@@ -375,16 +420,7 @@ class GitHub:
         return by_crash
 
     def find(self, crash_id: str, index: dict[str, list[ExistingIssue]]) -> list[ExistingIssue]:
-        if crash_id in index:
-            return index[crash_id]
-        found = [
-            existing
-            for existing in self._issues(["--search", f"{crash_id} in:body"])
-            if crash_id in existing.crash_ids
-        ]
-        if found:
-            index[crash_id] = found
-        return found
+        return index.get(crash_id, [])
 
     def ensure_labels(self, names: list[str]) -> None:
         result = self._gh(
