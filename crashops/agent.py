@@ -12,6 +12,8 @@ from .util import CommandResult, CrashopsError, run, truncate, which
 SCRATCH = ".crashops"
 VALID_CLASSIFICATIONS = {"fixed", "investigated"}
 VALID_CONFIDENCE = {"high", "medium", "low"}
+FIX_PROMPT = "analyse_and_fix.md"
+ANALYSIS_PROMPT = "analyse_only.md"
 
 
 @dataclass
@@ -24,8 +26,8 @@ class AgentVerdict:
     evidence: str
 
 
-def prompt_template() -> str:
-    return (Path(__file__).parent / "prompts" / "analyse_and_fix.md").read_text(encoding="utf-8")
+def prompt_template(name: str = FIX_PROMPT) -> str:
+    return (Path(__file__).parent / "prompts" / name).read_text(encoding="utf-8")
 
 
 def render_prompt(
@@ -34,6 +36,7 @@ def render_prompt(
     result_path: Path,
     config: Config,
     project: Project,
+    template: str = FIX_PROMPT,
 ) -> str:
     hint = (
         f"### Repository note\n\n{project.paths_hint}\n"
@@ -65,7 +68,7 @@ def render_prompt(
         "max_files": str(config.defaults.max_files_changed),
         "max_lines": str(config.defaults.max_lines_changed),
     }
-    rendered = prompt_template()
+    rendered = prompt_template(template)
     for key, value in replacements.items():
         rendered = rendered.replace("{{" + key + "}}", value)
     return rendered

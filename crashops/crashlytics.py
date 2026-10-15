@@ -8,7 +8,7 @@ import yaml
 
 from .config import AppRef, Project
 from .mcp import StdioClient, text_content
-from .util import CrashopsError, debug, truncate
+from .util import CrashopsError, debug, log, truncate
 
 MIN_FIREBASE_TOOLS = (15, 20, 0)
 
@@ -50,6 +50,7 @@ class Issue:
     devices: list[Distribution] = field(default_factory=list)
     detail: dict[str, Any] = field(default_factory=dict)
     samples: list[dict[str, Any]] = field(default_factory=list)
+    unscoped_reports: list[str] = field(default_factory=list)
 
     @property
     def is_anr(self) -> bool:
@@ -217,11 +218,9 @@ def enrich(client: CrashlyticsClient, issue: Issue, start: str, end: str) -> Non
     device_report = (
         REPORT_TOP_ANDROID_DEVICES if issue.app.platform == "android" else REPORT_TOP_APPLE_DEVICES
     )
-    issue.versions = _distribution(client, issue.app, REPORT_TOP_VERSIONS, scoped, issue.events)
-    issue.operating_systems = _distribution(
-        client, issue.app, REPORT_TOP_OPERATING_SYSTEMS, scoped, issue.events
-    )
-    issue.devices = _distribution(client, issue.app, device_report, scoped, issue.events)
+    issue.versions = _distribution(client, issue, REPORT_TOP_VERSIONS, scoped)
+    issue.operating_systems = _distribution(client, issue, REPORT_TOP_OPERATING_SYSTEMS, scoped)
+    issue.devices = _distribution(client, issue, device_report, scoped)
     try:
         issue.detail = client.issue_detail(issue.app, issue.id)
     except CrashopsError as error:
@@ -234,19 +233,30 @@ def enrich(client: CrashlyticsClient, issue: Issue, start: str, end: str) -> Non
 
 def _distribution(
     client: CrashlyticsClient,
-    app: AppRef,
+    issue: Issue,
     report: str,
     event_filter: dict[str, Any],
-    total_events: int,
 ) -> list[Distribution]:
     try:
-        groups = client.report(app, report, event_filter, page_size=10)
+        groups = client.report(issue.app, report, event_filter, page_size=10)
     except CrashopsError as error:
         debug(f"{report}: {error}")
         return []
-    counted = [(_label(group), _number(group, _COUNT_KEYS)) for group in groups]
+    counted = [(_label(group), _number(group, _COUNT_KEYS)) for group in _flatten(groups)]
     counted = [(label, events) for label, events in counted if label]
-    total = total_events if total_events > 0 else sum(events for _, events in counted)
+    bucket_total = sum(events for _, events in counted)
+    debug(
+        f"{report} {issue.id}: buckets {[events for _, events in counted]} "
+        f"sum {bucket_total} vs issue events {issue.events}"
+    )
+    if issue.events > 0 and bucket_total > issue.events:
+        issue.unscoped_reports.append(report)
+        log(
+            f"  ! {report} for {issue.id} sums to {bucket_total} events but the issue has "
+            f"{issue.events}; the issueId filter did not scope it, so it is discarded"
+        )
+        return []
+    total = issue.events if issue.events > 0 else bucket_total
     if not total:
         return [Distribution(label=label, events=events, share=0.0) for label, events in counted]
     return sorted(
@@ -257,6 +267,17 @@ def _distribution(
         key=lambda item: item.events,
         reverse=True,
     )
+
+
+def _flatten(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for group in groups:
+        subgroups = group.get("subgroups")
+        if not _label(group) and isinstance(subgroups, list) and subgroups:
+            rows.extend(subgroup for subgroup in subgroups if isinstance(subgroup, dict))
+        else:
+            rows.append(group)
+    return rows
 
 
 def _issue_from_group(group: dict[str, Any], app: AppRef, error_type: str) -> Issue | None:

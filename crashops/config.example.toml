@@ -9,6 +9,8 @@ lookback_hours       = 24
 max_issues           = 5          # candidate issues handed to the agent, per project, per run
 min_events           = 5          # issues below this event count are treated as noise
 device_concentration = 0.80       # single OS/device share that marks an issue device-specific
+issue_min_users      = 5          # below this many users an issue is never device-specific, and a
+                                  # device-specific issue gets no GitHub issue
 max_files_changed    = 2          # fix gate: a larger diff is rejected
 max_lines_changed    = 40         # fix gate: a larger diff is rejected
 
@@ -55,6 +57,8 @@ model = "claude-sonnet-5"
 #   agent            which agent fixes this project (optional; defaults.agent otherwise)
 #   model            which model that agent uses here (optional; the agent's own otherwise)
 #   paths_hint       optional note passed to the agent about where app code lives
+#   github_repo      owner/name that receives the GitHub issues (optional; read from the
+#                    clone's `origin` with `gh repo view` when omitted)
 #   max_issues       per-project override of defaults.max_issues (optional)
 #   min_events       per-project override of defaults.min_events (optional)
 #

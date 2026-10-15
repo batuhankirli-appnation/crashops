@@ -40,17 +40,40 @@ first kind, and refuses to ship a fix it cannot prove is safe.
 
 **Noise** — fewer than `min_events` events. Skipped.
 
-**Already triaged** — this issue was decided on for this app version. Skipped,
-until the issue reappears in a *newer* version, which means the previous
-decision did not hold.
-
 **Device/OS-specific** — at least 80% of events come from one device model or
-one OS build, **and** no stack frame belongs to your app's package. Reported and
-noted in Crashlytics, never fixed. The frame check matters: on Android your
-package name appears in the exception message of almost every crash
-(`ComponentInfo{com.your.app/...}`), so only genuine frames count.
+one OS build, **and** at least `issue_min_users` (default 5) users are affected,
+**and** no stack frame belongs to your app. With one or two users every
+dimension reads 100%, so below the user floor an issue stays a candidate. App
+frames are Java/Kotlin frames in your package, Dart frames in
+`package:<pubspec name>/` or `lib/`, iOS frames in your app module or one of
+your own `ios/` source files, and any frame Crashlytics blames on the developer.
+On Android your package name appears in the exception message of almost every
+crash (`ComponentInfo{com.your.app/...}`), so only genuine frames count.
 
-**Candidate** — everything else. These go to the agent, one at a time.
+**Candidate** — everything else. New candidates go to the agent for analysis,
+one at a time, up to `max_issues` per run.
+
+## GitHub issues
+
+Every run files its findings as GitHub issues in the app repository (`github_repo`
+in the registry, or the clone's `origin`). It never commits, pushes or opens a
+pull request.
+
+- **One issue per Crashlytics issue id**, titled `[crash] …` or `[anr] …`,
+  labelled `crashops` and `android`/`ios` (labels are created if missing). The
+  body carries a hidden `<!-- crashops:<issue-id> -->` marker.
+- **Who gets one:** every candidate, with the agent's root cause, evidence and
+  confidence; a device/OS-specific issue only at `issue_min_users` or more;
+  noise never.
+- **Dedupe is GitHub's job**, not local state. An open issue gets a dated
+  comment with the latest version and the window's events and users. A closed
+  issue is reopened only when a newer app version than the one recorded on it
+  shows up; otherwise it is left alone.
+- `crashops run --dry-run` prints every issue it would create or comment on,
+  with full bodies, and runs no write `gh` command.
+
+The fix path below is kept for a later label-triggered workflow; the daily run
+does not use it.
 
 ## The fix gate
 
