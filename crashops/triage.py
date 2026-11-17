@@ -15,6 +15,7 @@ KNOWN = "known"
 BELOW_FLOOR = "below_floor"
 DEVICE_SPECIFIC = "device_specific"
 CANDIDATE = "candidate"
+FILEABLE_BUCKETS = (CANDIDATE, DEVICE_SPECIFIC)
 
 FIXED = "fixed"
 INVESTIGATED = "investigated"
@@ -242,9 +243,14 @@ def classify(
     return verdicts
 
 
-def candidates(verdicts: list[Verdict], limit: int) -> list[Verdict]:
-    selected = [verdict for verdict in verdicts if verdict.bucket == CANDIDATE]
-    return selected[:limit]
+def concentration_note(verdict: Verdict) -> str:
+    if verdict.bucket != DEVICE_SPECIFIC:
+        return ""
+    return (
+        f"Triage found this crash concentrated on one device or OS: {verdict.reason}. "
+        "This is context, not a verdict: decide yourself whether a change in this "
+        "repository would help."
+    )
 
 
 def evidence_bundle(verdict: Verdict, project: Project) -> dict[str, Any]:

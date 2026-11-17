@@ -95,11 +95,6 @@ class Classification(unittest.TestCase):
         verdicts = triage.classify([issue], make_config(), make_project(), ["com.demo"], set())
         self.assertEqual(verdicts[0].bucket, triage.CANDIDATE)
 
-    def test_candidates_are_limited(self):
-        issues = [make_issue(id=f"issue{index}") for index in range(10)]
-        verdicts = triage.classify(issues, make_config(), make_project(), ["com.demo"], set())
-        self.assertEqual(len(triage.candidates(verdicts, 3)), 3)
-
     def test_no_identifiers_means_we_do_not_claim_device_specific(self):
         issue = make_issue(devices=[Distribution("Pixel 7", 400, 1.0)], samples=[{"exceptions": "x"}])
         verdicts = triage.classify([issue], make_config(), make_project(), [], set())
@@ -257,14 +252,15 @@ class PullRequest(unittest.TestCase):
 
     def test_title_counts_only_shipped_fixes(self):
         self.assertEqual(
-            self._summary().title(), "Crashlytics triage 2026-09-11 — 1 fixed, 1 investigated"
+            self._summary().title(), "Crashlytics triage 2026-09-11 — 1 fixed, 2 investigated"
         )
 
     def test_body_has_a_section_per_outcome(self):
         body = pr.render_body(self._summary())
         self.assertIn("## Fixed", body)
         self.assertIn("## Investigated, not fixed", body)
-        self.assertIn("## Classified as device/OS-specific", body)
+        self.assertNotIn("no action", body)
+        self.assertIn("TransactionTooLarge", body.split("## Investigated, not fixed")[1])
         self.assertIn("the fix exceeds the size gate", body)
         self.assertIn("2026-09-11", body)
 

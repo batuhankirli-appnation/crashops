@@ -52,11 +52,15 @@ frames are Java/Kotlin frames in your package, Dart frames in
 your own `ios/` source files, and any frame Crashlytics blames on the developer.
 On Android your package name appears in the exception message of almost every
 crash (`ComponentInfo{com.your.app/...}`), so only genuine frames count.
+Device/OS-specific is context, not a verdict: the issue still goes to the agent,
+with the concentration named in its prompt, because a guard, a workaround or an
+SDK bump in the app can still prevent it.
 
-**Candidate** — everything else. New candidates go to the agent for analysis,
-one at a time, up to `max_issues` per run.
+**Candidate** — everything else. New candidates and device/OS-specific issues
+go to the agent for analysis, one at a time, up to `max_issues` per run between
+them.
 
-**Worth filing** — the agent's analysis ends with a filing decision. A candidate
+**Worth filing** — the agent's analysis ends with a filing decision. An issue
 becomes a GitHub issue only when a change in the repository would plausibly
 prevent or mitigate it. Otherwise the agent names why not — `device_or_os`,
 `third_party_sdk`, `idle_anr`, `no_repo_change_helps` or
@@ -71,9 +75,9 @@ pull request.
 - **One issue per Crashlytics issue id**, titled `[crash] …` or `[anr] …`,
   labelled `crashops` and `android`/`ios` (labels are created if missing). The
   body carries a hidden `<!-- crashops:<issue-id> -->` marker.
-- **Who gets one:** only a candidate the agent judged worth filing, with its
-  root cause, evidence and confidence. Device/OS-specific issues, noise,
-  dismissed candidates and candidates whose analysis failed are never filed;
+- **Who gets one:** only a candidate or device/OS-specific issue the agent
+  judged worth filing, with its root cause, evidence and confidence. Noise,
+  dismissed issues and issues whose analysis failed are never filed;
   the report lists each with the reason. A failed analysis is retried on the
   next run.
 - **Dismissals are remembered** per `(Crashlytics issue, newest app version)`

@@ -11,7 +11,7 @@ from typing import Callable, Iterator
 
 from .config import Project
 from .crashlytics import Issue
-from .triage import CANDIDATE, Verdict, frames_in, sample_stack
+from .triage import FILEABLE_BUCKETS, Verdict, frames_in, sample_stack
 from .util import CommandResult, CrashopsError, debug, run, truncate
 
 LABEL = "crashops"
@@ -180,7 +180,7 @@ def _same_release_with_build(label: str, current: str) -> bool:
 
 
 def should_file(verdict: Verdict) -> bool:
-    return verdict.bucket == CANDIDATE
+    return verdict.bucket in FILEABLE_BUCKETS
 
 
 def decide(verdict: Verdict, existing: list[ExistingIssue], version: str, date: str) -> Plan:
