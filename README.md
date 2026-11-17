@@ -56,6 +56,12 @@ crash (`ComponentInfo{com.your.app/...}`), so only genuine frames count.
 **Candidate** — everything else. New candidates go to the agent for analysis,
 one at a time, up to `max_issues` per run.
 
+**Worth filing** — the agent's analysis ends with a filing decision. A candidate
+becomes a GitHub issue only when a change in the repository would plausibly
+prevent or mitigate it. Otherwise the agent names why not — `device_or_os`,
+`third_party_sdk`, `idle_anr`, `no_repo_change_helps` or
+`insufficient_evidence` — and the crash stays in the report.
+
 ## GitHub issues
 
 Every run files its findings as GitHub issues in the app repository (`github_repo`
@@ -65,9 +71,17 @@ pull request.
 - **One issue per Crashlytics issue id**, titled `[crash] …` or `[anr] …`,
   labelled `crashops` and `android`/`ios` (labels are created if missing). The
   body carries a hidden `<!-- crashops:<issue-id> -->` marker.
-- **Who gets one:** every candidate, with the agent's root cause, evidence and
-  confidence; a device/OS-specific issue only at `issue_min_users` or more;
-  noise never.
+- **Who gets one:** only a candidate the agent judged worth filing, with its
+  root cause, evidence and confidence. Device/OS-specific issues, noise,
+  dismissed candidates and candidates whose analysis failed are never filed;
+  the report lists each with the reason. A failed analysis is retried on the
+  next run.
+- **Dismissals are remembered** per `(Crashlytics issue, newest app version)`
+  in the state database, so a dismissed crash does not take an analysis slot
+  again until a newer version reports it. `insufficient_evidence` is not
+  remembered — more events may settle it. In GitHub Actions the database is
+  kept with `actions/cache`; losing it only costs a re-analysis.
+  `crashops forget <project>` clears it.
 - **Dedupe is GitHub's job**, not local state. An open issue gets a dated
   comment with the latest version and the window's events and users. A closed
   issue is reopened only when a newer app version than the one recorded on it

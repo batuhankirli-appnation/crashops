@@ -18,6 +18,7 @@ CANDIDATE = "candidate"
 
 FIXED = "fixed"
 INVESTIGATED = "investigated"
+DISMISSED = "dismissed"
 
 _APPLICATION_ID = re.compile(r"""applicationId\s*=?\s*["']([\w.]+)["']""")
 _BUNDLE_ID = re.compile(r"PRODUCT_BUNDLE_IDENTIFIER\s*=\s*([\w.$()-]+);")
@@ -46,6 +47,7 @@ class Verdict:
     verification: str = ""
     commit: str = ""
     rejected_by_gate: str = ""
+    dismissal: str = ""
 
     @property
     def shipped(self) -> bool:

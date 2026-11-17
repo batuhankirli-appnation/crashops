@@ -62,6 +62,7 @@ jobs:
       GH_TOKEN: ${{ secrets.CRASHOPS_GH_TOKEN }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       CRASHOPS_REPORT_DIR: ${{ github.workspace }}/reports
+      CRASHOPS_STATE_DIR: ${{ github.workspace }}/.crashops-state
       DRY_RUN: ${{ (github.event_name == 'schedule' && vars.CRASHOPS_LIVE != 'true') || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     steps:
       - uses: actions/checkout@v4
@@ -97,6 +98,14 @@ jobs:
           for name in GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE GOOGLE_GHA_CREDS_PATH; do
             echo "$name=$creds" >> "$GITHUB_ENV"
           done
+      # Remembers crashes the agent judged not worth filing, so they do not take
+      # the max_issues analysis slots again every day. Losing it only costs a re-analysis.
+      - name: Restore triage memory
+        uses: actions/cache/restore@v4
+        with:
+          path: .crashops-state/state.db
+          key: crashops-state-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: crashops-state-${{ matrix.project }}-
       - name: Run crashops
         env:
           PROJECT: ${{ matrix.project }}
@@ -105,6 +114,12 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
           echo "dry run: $DRY_RUN"
           crashops "${args[@]}" | tee "$RUNNER_TEMP/crashops-stdout.md"
+      - name: Save triage memory
+        if: always() && env.DRY_RUN != 'true' && hashFiles('.crashops-state/state.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .crashops-state/state.db
+          key: crashops-state-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Job summary
         if: always()
         run: |

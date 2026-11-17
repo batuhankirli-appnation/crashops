@@ -11,12 +11,16 @@ from typing import Callable, Iterator
 
 from .config import Project
 from .crashlytics import Issue
-from .triage import CANDIDATE, DEVICE_SPECIFIC, Verdict, frames_in, sample_stack
+from .triage import CANDIDATE, Verdict, frames_in, sample_stack
 from .util import CommandResult, CrashopsError, debug, run, truncate
 
 LABEL = "crashops"
 LABEL_COLOR = "B60205"
-LABEL_DESCRIPTION = "Filed by crashops from Firebase Crashlytics"
+ANR_LABEL = "anr"
+LABEL_DESCRIPTIONS = {
+    LABEL: "Filed by crashops from Firebase Crashlytics",
+    ANR_LABEL: "Application Not Responding, filed by crashops",
+}
 PLATFORM_LABEL_COLOR = "1D76DB"
 
 NEW = "new"
@@ -26,6 +30,7 @@ SKIP = "skip"
 
 OPEN = "OPEN"
 CLOSED = "CLOSED"
+NOT_PLANNED = "NOT_PLANNED"
 
 MAX_TITLE = 100
 MAX_FRAMES = 15
@@ -41,7 +46,7 @@ _CODE_SPAN = re.compile(r"(`+)(?:.+?)\1")
 _MENTION = re.compile(r"@(?=[A-Za-z0-9])")
 ZERO_WIDTH_JOINER = "\u200d"
 _VERSION = re.compile(r"^\s*v?(\d+(?:\.\d+)*)\s*(?:\((\d+)\))?\s*$")
-_ISSUE_JSON_FIELDS = "number,state,url,title,body,comments"
+_ISSUE_JSON_FIELDS = "number,state,stateReason,url,title,body,comments"
 
 Runner = Callable[..., CommandResult]
 
@@ -65,6 +70,7 @@ class ExistingIssue:
     url: str
     body: str
     comments: list[str] = field(default_factory=list)
+    state_reason: str = ""
 
     @property
     def is_open(self) -> bool:
@@ -173,12 +179,8 @@ def _same_release_with_build(label: str, current: str) -> bool:
     return _padded(left[0], width) == _padded(right[0], width) and left[1] >= 0 > right[1]
 
 
-def should_file(verdict: Verdict, min_users: int) -> bool:
-    if verdict.bucket == CANDIDATE:
-        return True
-    if verdict.bucket == DEVICE_SPECIFIC:
-        return verdict.issue.users >= min_users
-    return False
+def should_file(verdict: Verdict) -> bool:
+    return verdict.bucket == CANDIDATE
 
 
 def decide(verdict: Verdict, existing: list[ExistingIssue], version: str, date: str) -> Plan:
@@ -194,6 +196,8 @@ def decide(verdict: Verdict, existing: list[ExistingIssue], version: str, date: 
         return Plan(verdict, COMMENT, f"#{target.number} is open", version, target, title)
 
     target = max(existing, key=lambda item: item.number)
+    if target.state_reason == NOT_PLANNED:
+        return Plan(verdict, SKIP, f"#{target.number} was closed as not planned", version, target, title)
     recorded = target.recorded_version
     if is_regression(version, recorded):
         return Plan(
@@ -224,7 +228,10 @@ def issue_title(issue: Issue) -> str:
 
 
 def issue_labels(issue: Issue) -> list[str]:
-    return [LABEL, issue.app.platform]
+    labels = [LABEL, issue.app.platform]
+    if issue.is_anr:
+        labels.append(ANR_LABEL)
+    return labels
 
 
 def sample_frames(issue: Issue, limit: int = MAX_FRAMES) -> list[str]:
@@ -302,35 +309,24 @@ def render_body(plan: Plan, window_hours: int, date: str) -> str:
         )
     lines.append("")
 
-    if verdict.bucket == DEVICE_SPECIFIC:
-        lines.append("## Classification: device/OS-specific")
+    lines.append("## Analysis")
+    lines.append("")
+    lines.append(f"- **Confidence:** {verdict.confidence or 'low'}")
+    lines.append("")
+    lines.append("### Root cause")
+    lines.append("")
+    lines.append(untrusted_prose(verdict.root_cause))
+    lines.append("")
+    if verdict.evidence:
+        lines.append("### Evidence")
         lines.append("")
-        lines.append(f"{verdict.reason}.")
+        lines.append(untrusted_prose(verdict.evidence))
         lines.append("")
-    else:
-        lines.append("## Analysis")
+    if verdict.fix_summary:
+        lines.append("### Suggested change")
         lines.append("")
-        if verdict.root_cause:
-            lines.append(f"- **Confidence:** {verdict.confidence or 'low'}")
-            lines.append("")
-            lines.append("### Root cause")
-            lines.append("")
-            lines.append(untrusted_prose(verdict.root_cause))
-            lines.append("")
-            if verdict.evidence:
-                lines.append("### Evidence")
-                lines.append("")
-                lines.append(untrusted_prose(verdict.evidence))
-                lines.append("")
-            if verdict.fix_summary:
-                lines.append("### Suggested change")
-                lines.append("")
-                lines.append(untrusted_prose(verdict.fix_summary))
-                lines.append("")
-        else:
-            reason = verdict.rejected_by_gate or "the agent did not analyse this issue"
-            lines.append(f"Root cause not established — {untrusted_prose(reason)}.")
-            lines.append("")
+        lines.append(untrusted_prose(verdict.fix_summary))
+        lines.append("")
 
     frames = sample_frames(issue)
     lines.append("## Sample top frames")
@@ -433,8 +429,8 @@ class GitHub:
             if name.lower() in existing:
                 continue
             color = LABEL_COLOR if name.startswith(LABEL) else PLATFORM_LABEL_COLOR
-            description = (descriptions or {}).get(name) or (
-                LABEL_DESCRIPTION if name == LABEL else f"{name} platform"
+            description = (descriptions or {}).get(name) or LABEL_DESCRIPTIONS.get(
+                name, f"{name} platform"
             )
             if self.dry_run:
                 self._print(f"WOULD CREATE LABEL `{name}` in {self.repo}")
@@ -553,6 +549,7 @@ def existing_from_row(row: dict) -> ExistingIssue:
     return ExistingIssue(
         number=int(row.get("number", 0)),
         state=str(row.get("state", "")).upper(),
+        state_reason=str(row.get("stateReason") or "").upper(),
         url=str(row.get("url", "")),
         body=str(row.get("body") or ""),
         comments=[

@@ -40,7 +40,13 @@ def make_verdict(bucket: str = triage.CANDIDATE, **issue_overrides) -> triage.Ve
     return triage.Verdict(make_issue(**issue_overrides), bucket, "reason")
 
 
-def existing(number: int, state: str, version: str = "", comments: list[str] | None = None) -> ExistingIssue:
+def existing(
+    number: int,
+    state: str,
+    version: str = "",
+    comments: list[str] | None = None,
+    state_reason: str = "",
+) -> ExistingIssue:
     body = github_issues.marker("crash1") + "\n"
     if version:
         body += github_issues.version_marker(version) + "\n"
@@ -50,6 +56,7 @@ def existing(number: int, state: str, version: str = "", comments: list[str] | N
         url=f"https://github.com/acme/app/issues/{number}",
         body=body,
         comments=comments or [],
+        state_reason=state_reason,
     )
 
 
@@ -89,6 +96,34 @@ class MarkerDedupe(unittest.TestCase):
             make_verdict(), [existing(7, "CLOSED", "1.4.6 (70)")], "1.4.7 (71)", TODAY
         )
         self.assertEqual(plan.kind, REOPEN)
+
+    def test_a_closed_as_completed_issue_is_reopened_on_a_newer_version(self):
+        closed = existing(7, "CLOSED", "1.4.6 (70)", state_reason="COMPLETED")
+        plan = github_issues.decide(make_verdict(), [closed], "1.4.7 (71)", TODAY)
+        self.assertEqual(plan.kind, REOPEN)
+
+    def test_a_closed_as_not_planned_issue_is_never_reopened(self):
+        closed = existing(7, "CLOSED", "1.4.6 (70)", state_reason="NOT_PLANNED")
+        plan = github_issues.decide(make_verdict(), [closed], "1.9.0 (99)", TODAY)
+        self.assertEqual(plan.kind, SKIP)
+        self.assertEqual(plan.reason, "#7 was closed as not planned")
+        github_issues.prepare(plan, 24, TODAY)
+        self.assertEqual(plan.body, "")
+
+    def test_the_not_planned_reason_is_read_from_gh(self):
+        row = {
+            "number": 85,
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "body": github_issues.marker("crash1") + "\n" + github_issues.version_marker("1.4.7 (72)"),
+        }
+        recorder = RecordingRunner(issues=[row])
+        github = GitHub("acme/app", dry_run=True, runner=recorder)
+        found = github.find("crash1", github.index())
+        plan = github_issues.decide(make_verdict(id="crash1"), found, "1.4.9 (85)", TODAY)
+        self.assertEqual(plan.kind, SKIP)
+        listed = next(call for call in recorder.calls if call[1:3] == ["issue", "list"])
+        self.assertIn("stateReason", listed[listed.index("--json") + 1].split(","))
 
     def test_a_closed_issue_on_the_same_version_is_skipped_without_a_comment(self):
         plan = github_issues.decide(
@@ -132,20 +167,20 @@ class MarkerDedupe(unittest.TestCase):
 
 
 class WhoGetsAnIssue(unittest.TestCase):
-    def test_candidates_always(self):
-        self.assertTrue(github_issues.should_file(make_verdict(users=1), 5))
+    def test_candidates_go_on_to_analysis(self):
+        self.assertTrue(github_issues.should_file(make_verdict(users=1)))
 
-    def test_device_specific_only_above_the_user_floor(self):
-        self.assertFalse(github_issues.should_file(make_verdict(triage.DEVICE_SPECIFIC, users=4), 5))
-        self.assertTrue(github_issues.should_file(make_verdict(triage.DEVICE_SPECIFIC, users=5), 5))
+    def test_device_specific_never(self):
+        self.assertFalse(github_issues.should_file(make_verdict(triage.DEVICE_SPECIFIC, users=500)))
 
     def test_noise_never(self):
-        self.assertFalse(github_issues.should_file(make_verdict(triage.NOISE, users=500), 5))
+        self.assertFalse(github_issues.should_file(make_verdict(triage.NOISE, users=500)))
 
     def test_title_and_labels(self):
         anr = make_issue(error_type="ANR", title="Native method - nativePollOnce", app=IOS)
         self.assertEqual(github_issues.issue_title(anr), "[anr] Native method - nativePollOnce")
-        self.assertEqual(github_issues.issue_labels(anr), ["crashops", "ios"])
+        self.assertEqual(github_issues.issue_labels(anr), ["crashops", "ios", "anr"])
+        self.assertEqual(github_issues.issue_labels(make_issue()), ["crashops", "android"])
         self.assertTrue(github_issues.issue_title(make_issue()).startswith("[crash] "))
 
     def test_body_carries_the_analysis_and_fences_untrusted_frames(self):
@@ -173,7 +208,7 @@ class DeviceClassifier(unittest.TestCase):
         verdict = self._classify(issue, ["com.demo.app"])
         self.assertEqual(verdict.bucket, triage.BELOW_FLOOR)
         self.assertIn("issue_floor_users of 2", verdict.reason)
-        self.assertFalse(github_issues.should_file(verdict, 5))
+        self.assertFalse(github_issues.should_file(verdict))
         two_users = self._classify(make_issue(events=6, users=2), ["com.demo.app"])
         self.assertEqual(two_users.bucket, triage.CANDIDATE)
         with tempfile.TemporaryDirectory() as directory:
@@ -322,6 +357,17 @@ class DryRun(unittest.TestCase):
         self.assertIn("WOULD REOPEN and comment on https://github.com/acme/app/issues/8", printed)
         self.assertIn("<!-- crashops:crash1 -->", printed)
 
+    def test_the_anr_label_is_created_with_its_own_description(self):
+        recorder = RecordingRunner(labels=["crashops", "android"])
+        github = GitHub("acme/app", dry_run=False, runner=recorder)
+        github.ensure_labels(["crashops", "android", "anr"])
+        [create] = recorder.writes()
+        self.assertEqual(create[2:4], ["create", "anr"])
+        self.assertEqual(
+            create[create.index("--description") + 1],
+            "Application Not Responding, filed by crashops",
+        )
+
     def test_the_gateway_refuses_a_write_in_dry_run_mode(self):
         github = GitHub("acme/app", dry_run=True, runner=RecordingRunner())
         with self.assertRaises(CrashopsError):
@@ -363,9 +409,10 @@ class FakeClient:
         self.notes.append(note)
 
 
-class DryRunEndToEnd(unittest.TestCase):
+class EndToEndHarness(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp())
+        self.connection = runner.state.connect(Path(":memory:"))
         self.recorder = RecordingRunner(
             issues=[
                 {
@@ -386,7 +433,7 @@ class DryRunEndToEnd(unittest.TestCase):
             (runner.crashlytics, "collect_issues", lambda *_args, **_kw: self._issues()),
             (runner.crashlytics, "enrich", lambda *_args: None),
             (runner.triage, "app_identifiers", lambda _repo: ["com.demo.app"]),
-            (runner.state, "connect", lambda: sqlite3.connect(":memory:")),
+            (runner.state, "connect", lambda: self.connection),
             (github_issues, "run", self.recorder),
             (runner, "_analyse_all", self._fake_analysis),
         ]
@@ -412,6 +459,8 @@ class DryRunEndToEnd(unittest.TestCase):
             verdict.outcome = triage.INVESTIGATED
             verdict.root_cause = "analysed"
 
+
+class DryRunEndToEnd(EndToEndHarness):
     def test_run_project_dry_run_writes_nothing_to_github(self):
         config = Config(
             defaults=Defaults(min_events=2),
@@ -560,3 +609,135 @@ class RealisticIosFrames(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def analysed(root_cause: str = "r", worth_filing: bool = True, dismissal: str = "") -> dict:
+    return {
+        "classification": "investigated",
+        "confidence": "high",
+        "root_cause": root_cause,
+        "fix_summary": "guard the call" if worth_filing else "",
+        "worth_filing": worth_filing,
+        "dismissal": dismissal,
+    }
+
+
+class FilingGate(EndToEndHarness):
+    VERDICTS = {
+        "worth": analysed(),
+        "sdk": analysed(worth_filing=False, dismissal="third_party_sdk"),
+        "unclear": analysed(worth_filing=False, dismissal="insufficient_evidence"),
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.recorder.issues = []
+        self.analysed_ids: list[str] = []
+
+    @staticmethod
+    def _issues() -> list[Issue]:
+        return [
+            make_issue(id="worth"),
+            make_issue(id="sdk"),
+            make_issue(id="unclear"),
+            make_issue(id="broken"),
+            make_issue(
+                id="device",
+                users=50,
+                devices=[Distribution("Galaxy A10", 40, 1.0)],
+                samples=[{"exceptions": "boom\nat android.view.Surface.lock (Surface.java:1)"}],
+            ),
+        ]
+
+    def _fake_analysis(self, verdicts, *_args) -> None:
+        for verdict in verdicts:
+            self.analysed_ids.append(verdict.issue.id)
+            verdict.outcome = triage.INVESTIGATED
+            payload = self.VERDICTS.get(verdict.issue.id)
+            if payload is None:
+                verdict.rejected_by_gate = "the agent exited 1"
+                continue
+            answer = agent.verdict_from_payload(payload)
+            agent.require_filing_decision(answer)
+            verdict.root_cause = answer.root_cause
+            if not answer.worth_filing:
+                verdict.outcome = triage.DISMISSED
+                verdict.dismissal = answer.dismissal
+
+    def _run(self) -> runner.ProjectOutcome:
+        config = Config(
+            defaults=Defaults(min_events=2),
+            projects=[],
+            agents={"claude": Agent(name="claude", command=["claude"])},
+            path=Path("/tmp/config.toml"),
+        )
+        options = runner.Options(dry_run=False, skip_notes=True)
+        return runner.run_project(config, make_project(github_repo="acme/app"), options)
+
+    def _created(self) -> list[str]:
+        return [
+            call[call.index("--title") + 1]
+            for call in self.recorder.writes()
+            if call[1:3] == ["issue", "create"]
+        ]
+
+    def test_only_a_crash_worth_fixing_is_filed(self):
+        outcome = self._run()
+        self.assertEqual(len(self._created()), 1)
+        written = outcome.report_path.read_text(encoding="utf-8")
+        self.assertIn("not worth filing: third_party_sdk", written)
+        self.assertIn("not worth filing: insufficient_evidence", written)
+        self.assertIn("the analysis failed and is retried next run", written)
+        self.assertNotIn("device", self.analysed_ids)
+
+    def test_a_stable_dismissal_is_not_analysed_again_for_the_same_version(self):
+        self._run()
+        self.analysed_ids.clear()
+        self.recorder.calls.clear()
+        outcome = self._run()
+        self.assertEqual(sorted(self.analysed_ids), ["broken", "unclear", "worth"])
+        written = outcome.report_path.read_text(encoding="utf-8")
+        self.assertIn("dismissed on an earlier run for 1.4.7 (71): third_party_sdk", written)
+
+    def test_a_new_version_is_analysed_again(self):
+        self._run()
+        self.connection.execute("UPDATE dismissed SET version = '1.4.6 (70)'")
+        self.analysed_ids.clear()
+        self._run()
+        self.assertIn("sdk", self.analysed_ids)
+
+    def test_forget_drops_dismissals(self):
+        self._run()
+        self.assertGreater(runner.state.forget(self.connection, "demo"), 0)
+        self.assertEqual(runner.state.dismissed_keys(self.connection, "demo"), {})
+
+
+class FilingDecisionParsing(unittest.TestCase):
+    def test_the_analysis_path_requires_a_boolean_worth_filing(self):
+        answer = agent.verdict_from_payload(analysed() | {"worth_filing": "yes"})
+        with self.assertRaises(CrashopsError):
+            agent.require_filing_decision(answer)
+
+    def test_a_dismissal_needs_a_known_category(self):
+        answer = agent.verdict_from_payload(analysed(worth_filing=False, dismissal="meh"))
+        with self.assertRaises(CrashopsError):
+            agent.require_filing_decision(answer)
+
+    def test_a_contradictory_positive_verdict_is_refused(self):
+        for overrides in ({"dismissal": "device_or_os"}, {"fix_summary": ""}):
+            answer = agent.verdict_from_payload(analysed() | overrides)
+            with self.assertRaises(CrashopsError):
+                agent.require_filing_decision(answer)
+
+    def test_remembered_dismissals_widen_the_collection_window(self):
+        self.assertEqual(runner._collection_reach(5, {}), 15)
+        dismissed = {(f"id{n}", "1.0"): "third_party_sdk" for n in range(4)} | {("id0", "0.9"): "x"}
+        self.assertEqual(runner._collection_reach(5, dismissed), 19)
+        many = {(f"id{n}", "1.0"): "third_party_sdk" for n in range(40)}
+        self.assertEqual(runner._collection_reach(5, many), 30)
+
+    def test_the_fix_path_does_not_need_the_filing_fields(self):
+        answer = agent.verdict_from_payload(
+            {"classification": "fixed", "confidence": "high", "root_cause": "r"}
+        )
+        self.assertIsNone(answer.worth_filing)

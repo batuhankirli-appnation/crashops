@@ -13,6 +13,13 @@ from .util import AGENT_CREDENTIALS, CommandResult, CrashopsError, run, scrubbed
 SCRATCH = ".crashops"
 VALID_CLASSIFICATIONS = {"fixed", "investigated"}
 VALID_CONFIDENCE = {"high", "medium", "low"}
+VALID_DISMISSALS = {
+    "device_or_os",
+    "third_party_sdk",
+    "idle_anr",
+    "no_repo_change_helps",
+    "insufficient_evidence",
+}
 FIX_PROMPT = "analyse_and_fix.md"
 _JSON_BLOCK = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
 ANALYSIS_PROMPT = "analyse_only.md"
@@ -26,6 +33,8 @@ class AgentVerdict:
     fix_summary: str
     files_changed: list[str]
     evidence: str
+    worth_filing: bool | None = None
+    dismissal: str = ""
 
 
 def prompt_template(name: str = FIX_PROMPT) -> str:
@@ -155,6 +164,9 @@ def verdict_from_payload(payload: dict[str, Any]) -> AgentVerdict:
     if not isinstance(files, list):
         files = []
 
+    worth_filing = payload.get("worth_filing")
+    dismissal = str(payload.get("dismissal") or "").strip().lower()
+
     return AgentVerdict(
         classification=classification,
         confidence=confidence,
@@ -162,7 +174,23 @@ def verdict_from_payload(payload: dict[str, Any]) -> AgentVerdict:
         fix_summary=str(payload.get("fix_summary", "")).strip(),
         files_changed=[str(entry) for entry in files],
         evidence=truncate(str(payload.get("evidence", "")).strip(), 4000),
+        worth_filing=worth_filing if isinstance(worth_filing, bool) else None,
+        dismissal=dismissal,
     )
+
+
+def require_filing_decision(verdict: AgentVerdict) -> None:
+    if verdict.worth_filing is None:
+        raise CrashopsError("the agent's verdict has no boolean worth_filing")
+    if verdict.worth_filing and (verdict.dismissal or not verdict.fix_summary):
+        raise CrashopsError(
+            "worth_filing is true but the verdict names a dismissal or proposes no change"
+        )
+    if not verdict.worth_filing and verdict.dismissal not in VALID_DISMISSALS:
+        raise CrashopsError(
+            f"dismissal must be one of {sorted(VALID_DISMISSALS)} when worth_filing is false, "
+            f"got '{verdict.dismissal}'"
+        )
 
 
 def _parse(raw: str) -> dict[str, Any]:
