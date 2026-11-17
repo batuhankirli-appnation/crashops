@@ -8,7 +8,7 @@ from . import agent, crashlytics, pr, report, state, triage, vcs, verify, worksp
 from . import issues as github_issues
 from .config import Config, Project
 from .crashlytics import CrashlyticsClient
-from .triage import CANDIDATE, DEVICE_SPECIFIC, FIXED, INVESTIGATED, Verdict
+from .triage import CANDIDATE, DEVICE_SPECIFIC, DISMISSED, FIXED, INVESTIGATED, Verdict
 from .util import (
     CrashopsError,
     debug,
@@ -20,6 +20,7 @@ from .util import (
 )
 
 ENRICH_MULTIPLIER = 3
+RETRYABLE_DISMISSALS = {"insufficient_evidence"}
 
 
 @dataclass
@@ -59,7 +60,6 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
     start, end = window(hours)
     resolved_agent = config.resolve_agent(project)
     branch = f"crashops/{project.slug}/{stamp}"
-    min_users = config.defaults.issue_min_users
 
     log(f"▸ {project.id} — last {hours}h, agent {resolved_agent.label()}")
 
@@ -68,22 +68,20 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
 
     with project_lock(project.id):
         with CrashlyticsClient(firebase_binary, project) as client:
-            issues = crashlytics.collect_issues(
-                client, project, start, end, page_size=config.limit_issues(project) * ENRICH_MULTIPLIER
-            )
+            dismissed = state.dismissed_keys(connection, project.id)
+            reach = _collection_reach(config.limit_issues(project), dismissed)
+            issues = crashlytics.collect_issues(client, project, start, end, page_size=reach)
             log(f"  {len(issues)} issues reported by Crashlytics")
 
-            enrich_limit = config.limit_issues(project) * ENRICH_MULTIPLIER
-            for issue in issues[:enrich_limit]:
+            for issue in issues[:reach]:
                 crashlytics.enrich(client, issue, start, end)
 
             identifiers = triage.app_identifiers(project.repo)
             verdicts = triage.classify(issues, config, project, identifiers, set())
-            filing = [verdict for verdict in verdicts if github_issues.should_file(verdict, min_users)]
+            filing = [verdict for verdict in verdicts if github_issues.should_file(verdict)]
             device_count = sum(1 for v in verdicts if v.bucket == DEVICE_SPECIFIC)
             log(
-                f"  {sum(1 for v in verdicts if v.bucket == CANDIDATE)} candidates, "
-                f"{device_count} device-specific, "
+                f"  {len(filing)} candidates, {device_count} device-specific, "
                 f"{len(verdicts) - len(filing)} not filed"
             )
 
@@ -106,12 +104,14 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
                 for plan in plans
                 if plan.kind == github_issues.NEW and plan.verdict.bucket == CANDIDATE
             ]
+            fresh = _skip_dismissed_earlier(needs_analysis, dismissed)
             limit = config.limit_issues(project)
-            for plan in needs_analysis[limit:]:
+            for plan in fresh[limit:]:
                 plan.kind = github_issues.SKIP
                 plan.reason = f"over the max_issues limit of {limit} new analyses per run"
+            analysed = fresh[:limit]
             _analyse_all(
-                [plan.verdict for plan in needs_analysis[:limit]],
+                [plan.verdict for plan in analysed],
                 config,
                 project,
                 branch,
@@ -120,6 +120,8 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
                 options,
                 errors,
             )
+            for plan in analysed:
+                _gate_on_analysis(plan)
 
             for plan in plans:
                 github_issues.prepare(plan, hours, stamp)
@@ -157,9 +159,60 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
 
             if not options.dry_run:
                 _persist(connection, project.id, stamp, verdicts, "", "", summary)
+                _remember_dismissals(connection, project.id, analysed, stamp)
             report.notify(f"crashops · {project.id}", summary.headline())
 
             return ProjectOutcome(project.id, summary, "", report_path, errors)
+
+
+def _collection_reach(limit: int, dismissed: dict[tuple[str, str], str]) -> int:
+    base = limit * ENRICH_MULTIPLIER
+    remembered = len({issue_id for issue_id, _version in dismissed})
+    return base + min(remembered, base)
+
+
+def _skip_dismissed_earlier(
+    plans: list[github_issues.Plan], dismissed: dict[tuple[str, str], str]
+) -> list[github_issues.Plan]:
+    fresh: list[github_issues.Plan] = []
+    for plan in plans:
+        dismissal = dismissed.get((plan.crash_id, plan.version))
+        if not dismissal:
+            fresh.append(plan)
+            continue
+        plan.kind = github_issues.SKIP
+        plan.reason = f"dismissed on an earlier run for {plan.version}: {dismissal}"
+        plan.verdict.outcome = DISMISSED
+        plan.verdict.dismissal = dismissal
+    return fresh
+
+
+def _gate_on_analysis(plan: github_issues.Plan) -> None:
+    verdict = plan.verdict
+    if verdict.outcome == DISMISSED:
+        plan.kind = github_issues.SKIP
+        plan.reason = f"not worth filing: {verdict.dismissal}"
+    elif not verdict.root_cause:
+        plan.kind = github_issues.SKIP
+        plan.reason = (
+            "not filed, the analysis failed and is retried next run: "
+            f"{verdict.rejected_by_gate or 'no verdict'}"
+        )
+
+
+def _remember_dismissals(
+    connection, project_id: str, plans: list[github_issues.Plan], stamp: str
+) -> None:
+    for plan in plans:
+        verdict = plan.verdict
+        if (
+            verdict.outcome == DISMISSED
+            and plan.version
+            and verdict.dismissal not in RETRYABLE_DISMISSALS
+        ):
+            state.record_dismissal(
+                connection, project_id, plan.crash_id, plan.version, verdict.dismissal, stamp
+            )
 
 
 def _analyse_all(
@@ -243,6 +296,7 @@ def _analyse(
 
     try:
         answer = agent.verdict_from_reply(completed.stdout)
+        agent.require_filing_decision(answer)
     except CrashopsError as error:
         verdict.rejected_by_gate = str(error)
         errors.append(f"{issue.id}: {error}")
@@ -252,7 +306,12 @@ def _analyse(
     verdict.fix_summary = answer.fix_summary
     verdict.confidence = answer.confidence
     verdict.evidence = answer.evidence
-    log(f"    ✓ analysed ({answer.confidence} confidence)")
+    if not answer.worth_filing:
+        verdict.outcome = DISMISSED
+        verdict.dismissal = answer.dismissal
+        log(f"    – not worth filing: {answer.dismissal}")
+        return
+    log(f"    ✓ analysed ({answer.confidence} confidence), worth filing")
 
 
 def _write_issue_notes(

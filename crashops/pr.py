@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Project
-from .triage import BELOW_FLOOR, CANDIDATE, DEVICE_SPECIFIC, FIXED, KNOWN, NOISE, Verdict
+from .triage import BELOW_FLOOR, CANDIDATE, DEVICE_SPECIFIC, DISMISSED, FIXED, KNOWN, NOISE, Verdict
 from .util import CrashopsError, debug, run
 
 DECISION_LABEL = {
@@ -147,7 +147,10 @@ def _investigated_section(index: int, verdict: Verdict) -> list[str]:
     lines.append(f"- **Distribution:** {_distribution(verdict)}")
     if verdict.root_cause:
         lines.append(f"- **Findings:** {verdict.root_cause}")
-    reason = verdict.rejected_by_gate or "the agent could not bind a root cause to this repository"
+    if verdict.outcome == DISMISSED:
+        reason = f"not worth filing — {verdict.dismissal}"
+    else:
+        reason = verdict.rejected_by_gate or "the agent could not bind a root cause to this repository"
     lines.append(f"- **Why no fix:** {reason}.")
     lines.append("")
     return lines
@@ -170,6 +173,8 @@ def _decision(verdict: Verdict) -> str:
         return "Fixed"
     if verdict.bucket == DEVICE_SPECIFIC:
         return "Device/OS-specific — no action"
+    if verdict.outcome == DISMISSED:
+        return f"Not worth filing — {verdict.dismissal}"
     if verdict.rejected_by_gate:
         return f"Investigated — {verdict.rejected_by_gate}"
     return "Investigated"

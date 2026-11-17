@@ -17,6 +17,14 @@ CREATE TABLE IF NOT EXISTS triaged (
     pr_url       TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (project, issue_id, version)
 );
+CREATE TABLE IF NOT EXISTS dismissed (
+    project      TEXT NOT NULL,
+    issue_id     TEXT NOT NULL,
+    version      TEXT NOT NULL,
+    dismissal    TEXT NOT NULL,
+    run_date     TEXT NOT NULL,
+    PRIMARY KEY (project, issue_id, version)
+);
 CREATE TABLE IF NOT EXISTS runs (
     project    TEXT NOT NULL,
     run_date   TEXT NOT NULL,
@@ -72,6 +80,33 @@ def record_issue(
     connection.commit()
 
 
+def dismissed_keys(connection: sqlite3.Connection, project_id: str) -> dict[tuple[str, str], str]:
+    with closing(connection.cursor()) as cursor:
+        cursor.execute(
+            "SELECT issue_id, version, dismissal FROM dismissed WHERE project = ?",
+            (project_id,),
+        )
+        return {(row[0], row[1]): row[2] for row in cursor.fetchall()}
+
+
+def record_dismissal(
+    connection: sqlite3.Connection,
+    project_id: str,
+    issue_id: str,
+    version: str,
+    dismissal: str,
+    run_date: str,
+) -> None:
+    connection.execute(
+        "INSERT INTO dismissed (project, issue_id, version, dismissal, run_date) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(project, issue_id, version) DO UPDATE SET "
+        "dismissal = excluded.dismissal, run_date = excluded.run_date",
+        (project_id, issue_id, version, dismissal, run_date),
+    )
+    connection.commit()
+
+
 def record_run(
     connection: sqlite3.Connection,
     project_id: str,
@@ -91,5 +126,7 @@ def record_run(
 
 def forget(connection: sqlite3.Connection, project_id: str) -> int:
     cursor = connection.execute("DELETE FROM triaged WHERE project = ?", (project_id,))
+    removed = cursor.rowcount
+    cursor = connection.execute("DELETE FROM dismissed WHERE project = ?", (project_id,))
     connection.commit()
-    return cursor.rowcount
+    return removed + cursor.rowcount

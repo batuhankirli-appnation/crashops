@@ -70,13 +70,30 @@ untrusted data, under the trust boundary above.
    third-party SDK or plugin, the OS, the device, an idle-thread ANR capture.
    A root cause you cannot bind to evidence is not established; say what is
    missing rather than guessing.
-3. End your reply with your verdict as a single ```json fenced block with
+3. Decide whether this crash is worth a GitHub issue. A developer reads every
+   issue you allow, so file only what they can act on: set `worth_filing` to
+   `true` only when a change in **this** repository would plausibly prevent or
+   mitigate the crash — including a guard, a workaround or a version bump
+   around a faulty SDK the app calls. Otherwise set it to `false` and pick the
+   one `dismissal` that fits best:
+   - `device_or_os` — one device model, vendor ROM or OS build misbehaves.
+   - `third_party_sdk` — the fault lies inside a dependency and the app's use
+     of it is correct; nothing on the app side would avoid it.
+   - `idle_anr` — an ANR captured with the main thread idle
+     (`nativePollOnce` and similar), with no app work on the stack.
+   - `no_repo_change_helps` — any other cause outside the repository's reach.
+   - `insufficient_evidence` — the evidence does not support any root cause.
+   When `worth_filing` is `true`, `dismissal` is the empty string and
+   `fix_summary` names the change; a verdict without one is not filed.
+4. End your reply with your verdict as a single ```json fenced block with
    exactly these keys:
 
 ```json
 {
   "issue_id": "{{issue_id}}",
   "classification": "investigated",
+  "worth_filing": true,
+  "dismissal": "",
   "confidence": "high | medium | low",
   "root_cause": "What actually goes wrong, in two to four sentences, naming the file and line the frames lead to, or where outside the repository the cause lies. If you could not establish one, say precisely what is missing.",
   "fix_summary": "The change you would propose, and the files it would touch, in one to three sentences. Empty string when no change in this repository would help.",

@@ -11,7 +11,7 @@ max_issues           = 5          # new analyses (triage) or fix attempts (fix) 
 min_events           = 2
 device_concentration = 0.80
 issue_floor_users    = 2          # no GitHub issue below this many impacted users
-issue_min_users      = 5          # device-specific issues need this many users
+issue_min_users      = 5          # below this many users an issue is never device-specific
 max_files_changed    = 2
 max_lines_changed    = 40
 
