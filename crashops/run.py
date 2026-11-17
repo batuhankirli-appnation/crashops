@@ -8,7 +8,7 @@ from . import agent, crashlytics, pr, report, state, triage, vcs, verify, worksp
 from . import issues as github_issues
 from .config import Config, Project
 from .crashlytics import CrashlyticsClient
-from .triage import CANDIDATE, DEVICE_SPECIFIC, DISMISSED, FIXED, INVESTIGATED, Verdict
+from .triage import DEVICE_SPECIFIC, DISMISSED, FIXED, INVESTIGATED, Verdict
 from .util import (
     CrashopsError,
     debug,
@@ -81,7 +81,7 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
             filing = [verdict for verdict in verdicts if github_issues.should_file(verdict)]
             device_count = sum(1 for v in verdicts if v.bucket == DEVICE_SPECIFIC)
             log(
-                f"  {len(filing)} candidates, {device_count} device-specific, "
+                f"  {len(filing)} sent to analysis ({device_count} device/OS-concentrated), "
                 f"{len(verdicts) - len(filing)} not filed"
             )
 
@@ -99,11 +99,7 @@ def run_project(config: Config, project: Project, options: Options) -> ProjectOu
                 for verdict in filing
             ]
 
-            needs_analysis = [
-                plan
-                for plan in plans
-                if plan.kind == github_issues.NEW and plan.verdict.bucket == CANDIDATE
-            ]
+            needs_analysis = [plan for plan in plans if plan.kind == github_issues.NEW]
             fresh = _skip_dismissed_earlier(needs_analysis, dismissed)
             limit = config.limit_issues(project)
             for plan in fresh[limit:]:
@@ -269,7 +265,13 @@ def _analyse(
 
     log(f"  · analysing {issue.error_type} {issue.title[:60]} ({issue.events} events)")
     prompt = agent.render_prompt(
-        issue, bundle_path, None, config, project, template=agent.ANALYSIS_PROMPT
+        issue,
+        bundle_path,
+        None,
+        config,
+        project,
+        template=agent.ANALYSIS_PROMPT,
+        triage_note=triage.concentration_note(verdict),
     )
     try:
         completed = agent.invoke(
@@ -473,29 +475,6 @@ def _process(
         return
     verdict.outcome = FIXED
     log(f"    ✓ fixed in {verdict.commit[:12]}")
-
-
-def _write_notes(
-    client: CrashlyticsClient, summary: pr.RunSummary, pr_url: str, errors: list[str]
-) -> None:
-    for verdict in summary.reported:
-        issue = verdict.issue
-        if verdict.shipped:
-            note = (
-                f"crashops {summary.date}: fixed. {verdict.root_cause} "
-                + (f"Pull request: {pr_url}" if pr_url else "")
-            )
-        elif verdict.bucket == DEVICE_SPECIFIC:
-            note = f"crashops {summary.date}: classified as device/OS-specific — {verdict.reason}."
-        else:
-            note = (
-                f"crashops {summary.date}: investigated, no fix. "
-                f"{verdict.rejected_by_gate or verdict.root_cause}"
-            )
-        try:
-            client.add_note(issue.app, issue.id, note)
-        except CrashopsError as error:
-            errors.append(f"could not add a note to {issue.id}: {error}")
 
 
 def _persist(

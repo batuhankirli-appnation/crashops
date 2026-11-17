@@ -48,6 +48,7 @@ def render_prompt(
     config: Config,
     project: Project,
     template: str = FIX_PROMPT,
+    triage_note: str = "",
 ) -> str:
     hint = (
         f"### Repository note\n\n{project.paths_hint}\n"
@@ -73,6 +74,7 @@ def render_prompt(
         "versions": _distribution_line(issue.versions),
         "operating_systems": _distribution_line(issue.operating_systems),
         "devices": _distribution_line(issue.devices),
+        "triage_note": triage_note,
         "bundle_path": str(bundle_path),
         "result_path": str(result_path) if result_path else "",
         "paths_hint_section": hint,

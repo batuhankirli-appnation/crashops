@@ -53,6 +53,8 @@ Versions: {{versions}}
 Operating systems: {{operating_systems}}
 Devices: {{devices}}
 
+{{triage_note}}
+
 ### Evidence bundle
 
 The full machine-readable evidence, including sample stack traces, breadcrumbs

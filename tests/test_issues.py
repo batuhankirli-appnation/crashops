@@ -170,8 +170,23 @@ class WhoGetsAnIssue(unittest.TestCase):
     def test_candidates_go_on_to_analysis(self):
         self.assertTrue(github_issues.should_file(make_verdict(users=1)))
 
-    def test_device_specific_never(self):
-        self.assertFalse(github_issues.should_file(make_verdict(triage.DEVICE_SPECIFIC, users=500)))
+    def test_device_specific_goes_on_to_analysis(self):
+        self.assertTrue(github_issues.should_file(make_verdict(triage.DEVICE_SPECIFIC, users=500)))
+
+    def test_the_analysis_prompt_names_the_device_concentration(self):
+        device = triage.Verdict(make_issue(), triage.DEVICE_SPECIFIC, "94% of events on Galaxy A10")
+        prompt = agent.render_prompt(
+            device.issue,
+            Path("/tmp/bundle.json"),
+            None,
+            make_config(),
+            make_project(),
+            template=agent.ANALYSIS_PROMPT,
+            triage_note=triage.concentration_note(device),
+        )
+        self.assertIn("concentrated on one device or OS: 94% of events on Galaxy A10", prompt)
+        self.assertNotIn("{{triage_note}}", prompt)
+        self.assertEqual(triage.concentration_note(make_verdict()), "")
 
     def test_noise_never(self):
         self.assertFalse(github_issues.should_file(make_verdict(triage.NOISE, users=500)))
@@ -627,6 +642,7 @@ class FilingGate(EndToEndHarness):
         "worth": analysed(),
         "sdk": analysed(worth_filing=False, dismissal="third_party_sdk"),
         "unclear": analysed(worth_filing=False, dismissal="insufficient_evidence"),
+        "device": analysed(worth_filing=False, dismissal="device_or_os"),
     }
 
     def setUp(self) -> None:
@@ -643,6 +659,7 @@ class FilingGate(EndToEndHarness):
             make_issue(id="broken"),
             make_issue(
                 id="device",
+                title="android.view.Surface.lock",
                 users=50,
                 devices=[Distribution("Galaxy A10", 40, 1.0)],
                 samples=[{"exceptions": "boom\nat android.view.Surface.lock (Surface.java:1)"}],
@@ -664,9 +681,9 @@ class FilingGate(EndToEndHarness):
                 verdict.outcome = triage.DISMISSED
                 verdict.dismissal = answer.dismissal
 
-    def _run(self) -> runner.ProjectOutcome:
+    def _run(self, max_issues: int = 5) -> runner.ProjectOutcome:
         config = Config(
-            defaults=Defaults(min_events=2),
+            defaults=Defaults(min_events=2, max_issues=max_issues),
             projects=[],
             agents={"claude": Agent(name="claude", command=["claude"])},
             path=Path("/tmp/config.toml"),
@@ -688,7 +705,7 @@ class FilingGate(EndToEndHarness):
         self.assertIn("not worth filing: third_party_sdk", written)
         self.assertIn("not worth filing: insufficient_evidence", written)
         self.assertIn("the analysis failed and is retried next run", written)
-        self.assertNotIn("device", self.analysed_ids)
+        self.assertIn("not worth filing: device_or_os", written)
 
     def test_a_stable_dismissal_is_not_analysed_again_for_the_same_version(self):
         self._run()
@@ -705,6 +722,27 @@ class FilingGate(EndToEndHarness):
         self.analysed_ids.clear()
         self._run()
         self.assertIn("sdk", self.analysed_ids)
+
+    def test_a_device_specific_crash_worth_fixing_is_filed(self):
+        self.VERDICTS = self.VERDICTS | {"device": analysed()}
+        self._run()
+        self.assertIn("device", self.analysed_ids)
+        self.assertIn("[crash] android.view.Surface.lock", self._created())
+
+    def test_a_device_or_os_dismissal_is_not_filed_and_not_asked_again(self):
+        self._run()
+        self.assertNotIn("[crash] android.view.Surface.lock", self._created())
+        dismissed = runner.state.dismissed_keys(self.connection, "demo")
+        self.assertEqual(dismissed[("device", "1.4.7 (71)")], "device_or_os")
+        self.analysed_ids.clear()
+        self._run()
+        self.assertNotIn("device", self.analysed_ids)
+
+    def test_max_issues_counts_device_specific_and_candidates_together(self):
+        outcome = self._run(max_issues=4)
+        self.assertEqual(self.analysed_ids, ["worth", "sdk", "unclear", "broken"])
+        written = outcome.report_path.read_text(encoding="utf-8")
+        self.assertIn("over the max_issues limit of 4", written)
 
     def test_forget_drops_dismissals(self):
         self._run()

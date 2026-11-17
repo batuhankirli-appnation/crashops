@@ -4,13 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Project
-from .triage import BELOW_FLOOR, CANDIDATE, DEVICE_SPECIFIC, DISMISSED, FIXED, KNOWN, NOISE, Verdict
+from .triage import BELOW_FLOOR, DEVICE_SPECIFIC, DISMISSED, FILEABLE_BUCKETS, KNOWN, NOISE, Verdict
 from .util import CrashopsError, debug, run
 
 DECISION_LABEL = {
-    FIXED: "Fixed",
-    "investigated": "Investigated",
-    DEVICE_SPECIFIC: "Device/OS-specific",
     KNOWN: "Already triaged",
     NOISE: "Below noise threshold",
     BELOW_FLOOR: "Too few users to file",
@@ -35,7 +32,7 @@ class RunSummary:
         return [
             verdict
             for verdict in self.verdicts
-            if verdict.bucket == CANDIDATE and not verdict.shipped
+            if verdict.bucket in FILEABLE_BUCKETS and not verdict.shipped
         ]
 
     @property
@@ -44,7 +41,7 @@ class RunSummary:
 
     @property
     def reported(self) -> list[Verdict]:
-        return self.fixed + self.investigated + self.device_specific
+        return self.fixed + self.investigated
 
     def title(self) -> str:
         return (
@@ -93,18 +90,6 @@ def render_body(summary: RunSummary, report_path: Path | None = None) -> str:
         lines.append("")
         for index, verdict in enumerate(summary.investigated, start=1):
             lines.extend(_investigated_section(index, verdict))
-
-    if summary.device_specific:
-        lines.append("## Classified as device/OS-specific — no action")
-        lines.append("")
-        for verdict in summary.device_specific:
-            issue = verdict.issue
-            lines.append(f"### {_inline(issue.title)}")
-            lines.append("")
-            lines.append(f"- **Crashlytics:** {issue.console_url}")
-            lines.append(f"- **Impact:** {issue.events} events, {issue.users} users")
-            lines.append(f"- **Why no action:** {verdict.reason}.")
-            lines.append("")
 
     lines.append("---")
     lines.append("")
@@ -171,8 +156,6 @@ def _distribution(verdict: Verdict) -> str:
 def _decision(verdict: Verdict) -> str:
     if verdict.shipped:
         return "Fixed"
-    if verdict.bucket == DEVICE_SPECIFIC:
-        return "Device/OS-specific — no action"
     if verdict.outcome == DISMISSED:
         return f"Not worth filing — {verdict.dismissal}"
     if verdict.rejected_by_gate:
